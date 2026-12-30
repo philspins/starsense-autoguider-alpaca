@@ -53,7 +53,7 @@ if(BUILD_TESTING)
   target_link_libraries(ssag-tests PRIVATE ssag_sim ssag_alpaca doctest::doctest)
   target_compile_definitions(ssag-tests PRIVATE SAMPLE_FITS="${CMAKE_SOURCE_DIR}/samples/flat-20ms-gain0.fits")
   # One CTest entry per suite, so "ctest -j" runs them side by side.
-  foreach(suite mqtt fits client-basic client-settings client-timing client-faults
+  foreach(suite mqtt fits client-basic client-gain client-settings client-timing client-faults
                 alpaca-image alpaca-api alpaca-exposure alpaca-link)
     add_test(NAME ${suite} COMMAND ssag-tests --test-suite=${suite} --no-skipped-summary)
     set_tests_properties(${suite} PROPERTIES TIMEOUT 60

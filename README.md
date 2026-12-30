@@ -3,8 +3,9 @@ A custom driver for the Celestron StarSense Autoguider that allows it to be used
 
 ## Status
 Working: `ssag-alpaca`, which presents the SSAG as an ASCOM Alpaca camera; a simulated SSAG; and a
-command-line capture tool. Checked with a real SSAG and ASCOM's Python client.
-Not yet tested: ConformU, PHD2, N.I.N.A., stars, and Linux.
+command-line capture tool. ConformU 4.5.3, ASCOM's official checker, finds no errors or issues: its
+camera check was run on a real SSAG, its Alpaca protocol check on the simulated one. PHD2 2.6.14 takes
+pictures with a real SSAG. Not yet tested: guiding, N.I.N.A., stars, and Linux.
 
 How the SSAG behaves, and what was measured, is in [docs/ssag-protocol.md](docs/ssag-protocol.md).
 
@@ -13,7 +14,7 @@ Needs CMake 3.24 or later, Git, and a C++20 compiler. Libraries are downloaded o
 
     cmake -S . -B build
     cmake --build build --config Release --parallel
-    ctest --test-dir build -C Release -j 10
+    ctest --test-dir build -C Release -j 11
 
 ## Use it as a camera
 On Windows, install Celestron's SSAG driver first. Connect the SSAG by USB-C, close its web page
@@ -22,9 +23,15 @@ and stop guiding (they share the same settings), then run this and leave it open
     build/Release/ssag-alpaca
 
 Programs that support Alpaca should find "StarSense Autoguider" by themselves. If one does not, give it
-the address `127.0.0.1` and port `11121`. The setup page, <http://127.0.0.1:11121/setup>, sets the starting gain.
+the address `127.0.0.1` and port `11121`. The setup page, <http://127.0.0.1:11121/setup>, sets the gain that
+every connection begins with (50 at first).
 
-- Exposures are 0.0002 to 5 seconds and gain is 0 to 200. There is no cooling or binning.
+PHD2 2.6.14 needs the [ASCOM Platform](https://ascom-standards.org/) in between. Once only: open any ASCOM
+camera chooser, turn on discovery in its Alpaca menu, choose the new "StarSense Autoguider" device and
+accept the prompts. PHD2 then lists "StarSense Autoguider (ASCOM)". Enter a pixel size of 2.9 µm and a focal
+length of 120 mm. PHD2's own gain setting has no effect on this camera: use the setup page.
+
+- Exposures are 0.0002 to 5 seconds. Gain is 0 to 200, and up to 100 every 20 steps double the brightness. There is no cooling or binning.
 - In the default readout mode every frame starts after it was asked for, so a 1 s frame takes about 2 s.
   "Overlapping frames" takes about 1 s, but a frame may include light from before the request.
 - Only programs on this computer can connect. `--lan` allows others in your network; Alpaca has no password.

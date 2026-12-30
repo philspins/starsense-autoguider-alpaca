@@ -46,6 +46,7 @@ sim::Options quickSim(int port = 0) {
     o.previewDelay = 16ms;
     o.rawDelay = 21ms;
     o.autoExposureLag = 60ms;
+    o.gainLag = 100ms;
     o.heartbeat = 100ms;
     return o;
 }
@@ -65,6 +66,7 @@ struct Rig {
         c.ssag.connectTimeout = 3000ms;
         c.ssag.replyTimeout = 300ms;
         c.ssag.autoExposureSettle = 150ms;
+        c.ssag.gainSettle = 200ms;
         c.ssag.heartbeatTimeout = 1000ms;
         c.ssag.captureMargin = 2000ms;
         c.recovery = recovery;
@@ -232,6 +234,16 @@ TEST_CASE("the setup page changes the starting gain") {
     CHECK(rig.value("gain") == 90);
     CHECK(rig.server->handle("POST", at, "gain=900", "").body.find("Nothing was changed") != std::string::npos);
     CHECK(rig.savedGain == 90);
+}
+
+TEST_CASE("each connection begins with the starting gain") {
+    Rig rig;
+    rig.connect();
+    CHECK(rig.error(rig.put("gain", "Gain=0")) == 0);
+    CHECK(rig.camera->startingGain() == 50);
+    CHECK(rig.error(rig.put("connected", "Connected=false")) == 0);
+    rig.connect();
+    CHECK(rig.value("gain") == 50);
 }
 
 TEST_CASE("a second copy cannot share the port") {

@@ -39,6 +39,7 @@ struct ClientOptions {
     ms replyTimeout{1500};
     int replyAttempts = 4;       // just after power-on, some commands get no reply
     ms autoExposureSettle{1500}; // a late automatic change can overwrite settings sent sooner
+    ms gainSettle{500};          // frames that start sooner after a gain change can still have the old gain
     ms heartbeatTimeout{6000};   // the SSAG sends a heartbeat every second
     ms freshMargin{50};          // how long after the request a fresh frame must start
     ms captureMargin{8000};      // allowance on top of the exposures a capture has to wait for

@@ -153,11 +153,16 @@ struct Client::Impl {
         } else if (m.topic.starts_with(kSettings)) {
             const auto name = m.topic.substr(kSettings.size());
             // Each payload has one member named after its type; deeper topics are other clients' requests.
-            if (std::count(name.begin(), name.end(), '/') == 1 && !j.empty() && j.begin()->is_object())
+            if (std::count(name.begin(), name.end(), '/') == 1 && !j.empty() && j.begin()->is_object()) {
+                const bool known = settings.contains(name);
+                const int before = gain();
                 settings[name] = *j.begin();
+                if (name == "sensorcontrol/gain" && (!known || gain() != before)) gainChangedAt = Clock::now();
+            }
         }
     }
     std::vector<std::string> answered;
+    Clock::time_point gainChangedAt{}, autoOffAt{};
 
     void onUptime(double uptime) {
         const double offset = seconds(Clock::now()) - uptime;
@@ -244,6 +249,7 @@ struct Client::Impl {
     }
     void setGain(Lock& l, std::stop_token& s, int gain) {
         set(l, s, "sensorcontrol/gain", {{"SensorGain", {{"gain", gain}}}});
+        gainChangedAt = Clock::now();
     }
 
     std::string mode() const {
@@ -272,8 +278,8 @@ struct Client::Impl {
             throw Error(ErrorKind::Busy, "the SSAG is in use (" + mode() + "); stop guiding before using it as a camera");
     }
 
-    // Brings the SSAG to the wanted state. Cheap when it already is; repairs changes made by others.
-    void applySettings(Lock& lock, std::stop_token& stop, std::int64_t us, int g) {
+    // Live View, with automatic exposure off.
+    void takeControl(Lock& lock, std::stop_token& stop) {
         refuseIfBusy();
         if (mode() != "LIVEVIEW") {
             setMode(lock, stop, "LIVEVIEW");
@@ -281,8 +287,15 @@ struct Client::Impl {
         }
         if (autoExposure()) {
             setAuto(lock, stop, false);
-            waitFor(lock, stop, options.autoExposureSettle, [] { return false; });
+            autoOffAt = Clock::now();
+            waitFor(lock, stop, options.replyTimeout, [&] { return !autoExposure(); });
         }
+    }
+
+    // Brings the SSAG to the wanted state. Cheap when it already is; repairs changes made by others.
+    void applySettings(Lock& lock, std::stop_token& stop, std::int64_t us, int g) {
+        takeControl(lock, stop);
+        waitUntil(lock, stop, autoOffAt + options.autoExposureSettle, [] { return false; });
         if (gain() != g) setGain(lock, stop, g);
         if (!sameExposure(exposure(), us)) setExposure(lock, stop, us);
     }
@@ -298,6 +311,7 @@ struct Client::Impl {
             settings.clear();
             notices.clear();
             uptimeOffset.reset();
+            gainChangedAt = autoOffAt = {};
         }
         socket = std::make_unique<ix::WebSocket>();
         socket->setUrl("ws://" + options.host + ":" + std::to_string(options.port) + "/streamapi");
@@ -329,7 +343,7 @@ struct Client::Impl {
         savedGain = gain();
         savedAuto = autoExposure();
         restore = true;
-        applySettings(lock, stop, exposure(), gain());
+        takeControl(lock, stop); // now, so that the settling time has usually passed by the first exposure
     }
 
     void close() noexcept {
@@ -403,7 +417,7 @@ struct Client::Impl {
         const double requested = seconds(Clock::now()) - *uptimeOffset;
         // A frame that starts by this time is not usable. With a margin, because the moment an
         // exposure starts is worked out from when it ended.
-        const double notBefore = requested + std::chrono::duration<double>(options.freshMargin).count();
+        const double fresh = requested + std::chrono::duration<double>(options.freshMargin).count();
         // A new exposure time can take two of the old exposures to appear.
         const auto deadline = Clock::now() + options.captureMargin + 3 * micros(std::max(exposure(), req.exposureUs)) + 3 * micros(req.exposureUs);
         std::string why = "the SSAG sent none";
@@ -414,7 +428,10 @@ struct Client::Impl {
         bool waitForBoundary = req.fresh;
         for (int attempts = 0;;) {
             applySettings(lock, stop, req.exposureUs, req.gain);
-            if (waitForBoundary) {
+            // Just after a gain change, a frame can have the old gain although its header says the new one.
+            const double settled = seconds(gainChangedAt + options.gainSettle) - *uptimeOffset;
+            const double notBefore = req.fresh ? std::max(fresh, settled) : settled;
+            if (waitForBoundary || seconds(Clock::now()) - *uptimeOffset < settled) {
                 // A raw request returns the frame in progress. Wait until that one has ended.
                 const auto ended = [&] {
                     return std::any_of(notices.begin(), notices.end(), [&](const FrameNotice& n) { return n.endedAt >= notBefore; });
@@ -453,8 +470,8 @@ struct Client::Impl {
                 frame->startedAfterRequest = started - requested;
                 frame->attempts = attempts;
                 const bool settingsMatch = sameExposure(frame->exposureUs, req.exposureUs) && frame->gain == req.gain;
-                if (settingsMatch && (!req.fresh || started >= notBefore)) return std::move(*frame);
-                why = settingsMatch ? "frames started before the request" : "frames had other exposure settings";
+                if (settingsMatch && started >= notBefore) return std::move(*frame);
+                why = settingsMatch ? "frames started too early" : "frames had other exposure settings";
             }
             if (Clock::now() >= deadline) throw late();
         }

@@ -23,7 +23,7 @@ delivered raw frames at fixed exposures from 5 ms to 5 s.
 | `mode/operation` | `{"OperatingMode":{"mode":"LIVEVIEW"}}`, or `IDLE` to stop |
 | `sensorcontrol/autoexposure` | `{"SensorAutoExposure":{"enabled":false}}` |
 | `sensorcontrol/exposure` | `{"SensorExposureTime":{"exposure_us":1000000}}` (documented 200 to 5000000) |
-| `sensorcontrol/gain` | `{"SensorGain":{"gain":50}}` (0-100 analog, 101-200 digital) |
+| `sensorcontrol/gain` | `{"SensorGain":{"gain":50}}` (0-100 analog, 101-200 digital). Measured from 1 to 100: 0.3 dB per step, so 20 steps double the brightness |
 | `liveview/control` | `{"CaptureControl":{"control":"RAW","capture_raw":true,"capture_full":true,"remove_raw":true}}` |
 
 A finished frame is announced on `staraid/liveview/stream` with `"raw": true` and a `path`.
@@ -48,7 +48,12 @@ Replace `/tmp/apex` in the path with `http://169.254.54.1/static` and GET it.
   SSAG's memory, which had about 240 MB free. With it, each capture deletes the earlier ones.
 - **Let auto-exposure settle before setting exposure and gain.** A late automatic adjustment
   can overwrite values sent straight after turning it off (seen about 0.6 s later). Waiting
-  1.5 s first gave the requested exposure and gain in 12 of 12 frames over three starts.
+  1.5 s first gave the requested exposure and gain (by their headers) in 12 of 12 frames over three starts.
+- **Do not trust the gain in a header just after changing it.** It shows the new gain at once, but
+  the frame can still have the old one: in 11 of 14 changes the first frame did. All of those had
+  started before, or up to 0.24 s after, the change was accepted; every frame that started 0.28 s
+  or more after it was right. The client skips frames that start within 0.5 s, and then 31 of 31
+  first frames had the right brightness. Headers were right after all 8 exposure changes.
 - **Check exposure and gain in every frame's header.** Settings are shared by all clients, so
   an open copy of the SSAG web page can change them mid-session. Keep that page closed.
 - **Allow for startup.** About 15 s after power-on, some commands got no reply within 1.5 s.

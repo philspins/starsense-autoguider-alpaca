@@ -18,6 +18,7 @@ struct Options {
     ms previewDelay{160};   // from the end of an exposure to its notice
     ms rawDelay{210};
     ms autoExposureLag{600};// a last automatic change lands this long after auto-exposure is turned off
+    ms gainLag{250};        // a new gain acts this long after it is accepted, though headers show it at once
     ms heartbeat{1000};
     unsigned seed = 1;
 };

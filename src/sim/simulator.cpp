@@ -58,7 +58,7 @@ struct Simulator::Impl {
         bool loggedIn = false;
         std::vector<std::string> filters;
     };
-    struct SensorSettings { std::int64_t exposureUs; int gain; };
+    struct SensorSettings { std::int64_t exposureUs; int gain; int shownGain = 0; }; // shownGain: what the header says
 
     mutable std::mutex mutex;
     std::condition_variable wake; // sensor and event threads
@@ -71,6 +71,8 @@ struct Simulator::Impl {
     std::string mode = "IDLE";
     bool autoExposure = true;
     SensorSettings wanted{102'948, 7}, inUse{102'948, 7};
+    int oldGain = 7;                   // in use until gainLag after gainChangedAt
+    Clock::time_point gainChangedAt{};
     bool rawRequested = false, rawFull = false;
     int ignore = 0, refuse = 0, lose = 0, corrupt = 0;
     bool silent = false;
@@ -197,7 +199,7 @@ struct Simulator::Impl {
                 wanted.exposureUs = std::clamp<std::int64_t>(asInt(v, "exposure_us"), 200, 5'000'000);
                 sensorChanged = true;
             } else if (name == "sensorcontrol/gain") {
-                wanted.gain = static_cast<int>(std::clamp<std::int64_t>(asInt(v, "gain"), 0, 200));
+                want(wanted.exposureUs, static_cast<int>(std::clamp<std::int64_t>(asInt(v, "gain"), 0, 200)));
                 sensorChanged = true;
             } else if (name == "liveview/control") {
                 const auto kind = v.value("control", "");
@@ -217,8 +219,18 @@ struct Simulator::Impl {
     }
 
     void applyAutomatic() {
-        { std::lock_guard lock(mutex); wanted = {kAutoExposureUs, kAutoGain}; }
+        { std::lock_guard lock(mutex); want(kAutoExposureUs, kAutoGain); }
         publishSensor();
+    }
+
+    int gainNow() const { return Clock::now() - gainChangedAt < options.gainLag ? oldGain : wanted.gain; }
+
+    void want(std::int64_t us, int gain) { // lock held
+        if (gain != wanted.gain) {
+            oldGain = gainNow();
+            gainChangedAt = Clock::now();
+        }
+        wanted = {us, gain};
     }
 
     // ---- Threads ----
@@ -254,8 +266,9 @@ struct Simulator::Impl {
         std::unique_lock lock(mutex);
         while (running) {
             if (mode != "LIVEVIEW") { wake.wait(lock); continue; }
-            if (autoExposure) wanted = {kAutoExposureUs, kAutoGain};
-            const auto now = inUse; // settings changed now take effect in the frame after this one
+            if (autoExposure) want(kAutoExposureUs, kAutoGain);
+            auto now = inUse; // settings changed now take effect in the frame after this one
+            now.gain = gainNow(); // the new gain takes a moment to act, but the header shows it at once
             inUse = {roundExposure(wanted.exposureUs), wanted.gain};
             const bool rounded = inUse.exposureUs != wanted.exposureUs;
             if (rounded) {
@@ -265,6 +278,7 @@ struct Simulator::Impl {
             const auto end = Clock::now() + microseconds(now.exposureUs);
             if (wake.wait_until(lock, end, [&] { return !running || mode != "LIVEVIEW"; })) continue;
             const auto endMs = uptimeMs(end);
+            now.shownGain = wanted.gain;
             if (rawRequested) {
                 rawRequested = false;
                 if (lose > 0) --lose;
@@ -344,7 +358,7 @@ struct Simulator::Impl {
             h = 768;
         }
         return encodeFits(w, h, px, {
-            {"SENSOR_EXPOSURE_TIME", std::to_string(s.exposureUs) + "."}, {"SENSOR_GAIN", std::to_string(s.gain)},
+            {"SENSOR_EXPOSURE_TIME", std::to_string(s.exposureUs) + "."}, {"SENSOR_GAIN", std::to_string(s.shownGain)},
             {"EPOCH", std::to_string(endMs / 1000)}, {"WIDTH", std::to_string(w)}, {"HEIGHT", std::to_string(h)},
             {"VALID_X", "32"}, {"VALID_Y", "32"}, {"VALID_W", "1896"}, {"VALID_H", "1064"}}); // W and H are wrong on the real one too
     }
@@ -415,7 +429,7 @@ void Simulator::setMode(const std::string& m) {
     impl_->publishMode();
 }
 void Simulator::changeFromWebPage(std::int64_t us, int gain, bool automatic) {
-    { std::lock_guard l(impl_->mutex); impl_->wanted = {us, gain}; impl_->autoExposure = automatic; }
+    { std::lock_guard l(impl_->mutex); impl_->want(us, gain); impl_->autoExposure = automatic; }
     impl_->publishSensor();
 }
 void Simulator::ignoreCommands(int n) { std::lock_guard l(impl_->mutex); impl_->ignore = n; }

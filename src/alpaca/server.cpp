@@ -312,8 +312,8 @@ struct Server::Impl {
         return {200, "text/html; charset=utf-8", page(
             "<h1>Camera setup</h1>" + note + "<form method=\"post\" action=\"" + kSetupPath + "\"><p><label>Gain, 0 to 200: "
             "<input name=\"gain\" type=\"number\" min=\"0\" max=\"200\" required value=\"" + std::to_string(camera.startingGain()) +
-            "\"></label> <button>Save</button></p></form><p>Used by programs that do not set the gain themselves. Higher values show fainter "
-            "stars with more noise. It takes effect at the next exposure.</p><p><a href=\"/setup\">Back</a></p>")};
+            "\"></label> <button>Save</button></p></form><p>Used by programs that do not set the gain themselves, such as PHD2. Every 20 steps "
+            "make stars twice as bright, up to 100, with more noise and brighter stars overexposed. It takes effect at the next exposure.</p><p><a href=\"/setup\">Back</a></p>")};
     }
 
     Reply frontPage() {

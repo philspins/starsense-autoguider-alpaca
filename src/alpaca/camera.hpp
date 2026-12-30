@@ -89,7 +89,7 @@ private:
     std::shared_ptr<const Image> image_;
     double lastSeconds_ = 0;
     std::chrono::system_clock::time_point lastStart_{};
-    int gain_, readoutMode_ = 0;
+    int startingGain_, gain_, readoutMode_ = 0;
     Area area_;
 
     std::jthread link_;     // beginConnect and beginDisconnect

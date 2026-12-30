@@ -37,7 +37,8 @@ const std::vector<std::string>& Camera::readoutModes() {
     return modes;
 }
 
-Camera::Camera(CameraOptions o) : options_(std::move(o)), client_(options_.ssag), gain_(std::clamp(options_.gain, ssag::kMinGain, ssag::kMaxGain)) {}
+Camera::Camera(CameraOptions o) : options_(std::move(o)), client_(options_.ssag),
+    startingGain_(std::clamp(options_.gain, ssag::kMinGain, ssag::kMaxGain)), gain_(startingGain_) {}
 
 Camera::~Camera() {
     joinLink();
@@ -66,6 +67,7 @@ void Camera::connect() {
     exposureError_.clear();
     image_.reset();
     area_ = {};
+    gain_ = startingGain_; // not what an earlier program left behind: some, like PHD2, never set it
     readoutMode_ = 0;
 }
 
@@ -279,8 +281,8 @@ void Camera::setGain(int v) {
     gain_ = v;
 }
 
-int Camera::startingGain() const { std::lock_guard l(mutex_); return gain_; }
-void Camera::setStartingGain(int v) { std::lock_guard l(mutex_); gain_ = std::clamp(v, ssag::kMinGain, ssag::kMaxGain); }
+int Camera::startingGain() const { std::lock_guard l(mutex_); return startingGain_; }
+void Camera::setStartingGain(int v) { std::lock_guard l(mutex_); gain_ = startingGain_ = std::clamp(v, ssag::kMinGain, ssag::kMaxGain); }
 
 int Camera::readoutMode() const { std::lock_guard l(mutex_); requireConnected(); return readoutMode_; }
 void Camera::setReadoutMode(int v) {

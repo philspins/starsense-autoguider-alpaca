@@ -23,6 +23,7 @@ sim::Options quickSim() {
     o.previewDelay = 16ms;
     o.rawDelay = 21ms;
     o.autoExposureLag = 60ms;
+    o.gainLag = 100ms;
     o.heartbeat = 100ms;
     return o;
 }
@@ -38,6 +39,7 @@ struct Rig {
         options.connectTimeout = 3000ms;
         options.replyTimeout = 300ms;
         options.autoExposureSettle = 150ms;
+        options.gainSettle = 200ms;
         options.heartbeatTimeout = 1000ms;
         options.captureMargin = 2000ms;
     }
@@ -128,6 +130,39 @@ TEST_CASE("raw frames do not pile up in the SSAG's memory") {
 }
 }
 
+TEST_SUITE("client-gain") {
+
+TEST_CASE("a frame really has the gain its header says") {
+    Rig rig;
+    Client c(rig.options);
+    c.connect();
+    const auto star = [](const Frame& f) { // all of the star's light, above the background beside it
+        double sum = 0;
+        for (int y = 516; y <= 524; ++y)
+            for (int x = 926; x <= 934; ++x) {
+                const auto i = static_cast<std::size_t>(y) * static_cast<std::size_t>(f.width) + static_cast<std::size_t>(x);
+                sum += f.pixels[i] - 0.5 * (f.pixels[i - 20] + f.pixels[i + 20]);
+            }
+        return sum;
+    };
+    for (const bool fresh : {true, false})
+        for (const std::int64_t us : {50'000, 200'000}) {
+            double steady[2];
+            for (const int i : {0, 1}) {
+                c.capture({us, i ? 40 : 10, fresh});
+                std::this_thread::sleep_for(400ms); // long past any delay
+                steady[i] = star(c.capture({us, i ? 40 : 10, fresh}));
+            }
+            REQUIRE(steady[1] > 2 * steady[0]);
+            for (int n = 0; n < 4; ++n) {
+                std::this_thread::sleep_for(n * 37ms); // at different moments of an exposure
+                CAPTURE(fresh); CAPTURE(us); CAPTURE(n);
+                CHECK(star(c.capture({us, n % 2 ? 40 : 10, fresh})) == doctest::Approx(steady[n % 2]).epsilon(0.25));
+            }
+        }
+}
+}
+
 TEST_SUITE("client-settings") {
 
 TEST_CASE("every frame has the settings asked for, however they change") {
@@ -139,6 +174,19 @@ TEST_CASE("every frame has the settings asked for, however they change") {
         CHECK(exposureIs(f, r.exposureUs));
         CHECK(f.gain == r.gain);
     }
+}
+
+TEST_CASE("connecting does not wait for auto-exposure to settle, but the first frame does") {
+    Rig rig;
+    rig.options.autoExposureSettle = 1200ms;
+    Client c(rig.options);
+    const auto t = Clock::now();
+    c.connect();
+    CHECK(since(t) < 1);
+    const auto f = c.capture({20'000, 3});
+    CHECK(since(t) > 1.2);
+    CHECK(exposureIs(f, 20'000));
+    CHECK(f.gain == 3);
 }
 
 TEST_CASE("a late automatic change does not spoil a frame") {
