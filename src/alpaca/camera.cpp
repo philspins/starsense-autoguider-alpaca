@@ -173,7 +173,7 @@ void Camera::run(std::stop_token stop, ssag::CaptureRequest request, Area area) 
     std::optional<Clock::time_point> giveUp;
     while (!stop.stop_requested()) {
         try {
-            if (!client_.connected()) client_.connect(stop); // it dropped out earlier
+            if (!client_.connected()) client_.connect(stop, 1); // it dropped out earlier; this loop does the retrying
             const auto asked = std::chrono::system_clock::now();
             const auto frame = client_.capture(request, stop);
             auto image = std::make_shared<Image>(cut(frame.pixels, frame.width, area.x, area.y, area.w, area.h));

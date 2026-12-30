@@ -52,6 +52,8 @@ public:
     void setMode(const std::string& mode);         // e.g. "AUTOGUIDING" from the hand control
     void changeFromWebPage(std::int64_t exposureUs, int gain, bool autoExposure);
     void ignoreCommands(int count);                // no reply and no effect, as just after power-on
+    void ignoreLogins(int count);                  // accepts the connection but never answers the login
+    int logins() const;                            // how many were tried, ignored ones included
     void refuseCommands(int count);                // replies that the change was not accepted
     void loseRawFrames(int count);                 // takes the request but never announces a frame
     void corruptRawFrames(int count);              // the file is cut short

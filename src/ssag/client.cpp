@@ -70,7 +70,7 @@ struct Client::Impl {
     std::mutex mutex; // guards everything below
     std::condition_variable_any changed;
     mqtt::Decoder decoder;
-    bool accepted = false, lost = false, ready = false;
+    bool accepted = false, refused = false, lost = false, ready = false;
     std::string lostReason;
     Clock::time_point lastMessage{};
     std::map<std::string, json> settings; // latest value of each, by "group/name"
@@ -127,7 +127,10 @@ struct Client::Impl {
 
     void onPacket(const mqtt::Packet& p) {
         if (p.type == mqtt::Type::ConnAck) {
-            if (mqtt::parseConnAck(p) != 0) return fail("the SSAG refused the login");
+            if (mqtt::parseConnAck(p) != 0) {
+                refused = true;
+                return fail("the SSAG refused the login");
+            }
             accepted = true;
         } else if (p.type == mqtt::Type::Publish) {
             const auto m = mqtt::parsePublish(p);
@@ -302,12 +305,13 @@ struct Client::Impl {
 
     // ---- Operations ----
 
-    void open(std::stop_token stop) {
+    // Logs in and reads the settings, on a new connection. Changes nothing on the SSAG.
+    void logIn(std::stop_token stop) {
         closeSocket();
         {
             std::lock_guard lock(mutex);
             decoder = {};
-            accepted = lost = ready = false;
+            accepted = refused = lost = ready = false;
             settings.clear();
             notices.clear();
             uptimeOffset.reset();
@@ -337,6 +341,25 @@ struct Client::Impl {
         };
         if (!waitUntil(lock, stop, deadline, complete))
             throw Error(ErrorKind::Connection, "the SSAG connected but did not report its settings");
+    }
+
+    void open(std::stop_token stop, int tries) {
+        for (int n = 1;; ++n) {
+            try {
+                logIn(stop);
+                break;
+            } catch (const Error& e) {
+                if (e.kind != ErrorKind::Connection) throw;
+                if (options.onConnectFailure) options.onConnectFailure(n, e.what());
+                Lock lock(mutex);
+                if (refused) throw; // the answer would be the same
+                if (n >= tries) throw Error(e.kind, e.what() + (n > 1 ? " (tried " + std::to_string(n) + " times)" : std::string()));
+                changed.wait_for(lock, stop, options.connectPause, [] { return false; });
+                if (stop.stop_requested()) throw Error(ErrorKind::Aborted, "stopped");
+            }
+        }
+        Lock lock(mutex);
+        check(stop);
         ready = true;
         refuseIfBusy();
         savedExposure = exposure();
@@ -485,11 +508,11 @@ Client::Client(ClientOptions options) : impl_(std::make_unique<Impl>(std::move(o
 
 Client::~Client() { disconnect(); }
 
-void Client::connect(std::stop_token stop) {
+void Client::connect(std::stop_token stop, int tries) {
     std::lock_guard op(impl_->operation);
     if (connected()) return;
     try {
-        impl_->open(stop);
+        impl_->open(stop, tries);
     } catch (...) {
         impl_->close();
         throw;

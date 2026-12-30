@@ -3,6 +3,7 @@
 #pragma once
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <stop_token>
@@ -27,6 +28,7 @@ struct Error : std::runtime_error {
 
 inline constexpr std::int64_t kMinExposureUs = 200, kMaxExposureUs = 5'000'000;
 inline constexpr int kMinGain = 0, kMaxGain = 200;
+inline constexpr int kConnectTries = 5;
 inline constexpr int kFrameWidth = 1864, kFrameHeight = 1032; // usable area, without the empty border
 inline constexpr int kSaturated = 65520;                      // 12-bit data in the top bits of 16
 
@@ -35,7 +37,9 @@ struct ClientOptions {
     std::string host = "169.254.54.1";
     int port = 80;
     std::string user = "app", password = "staraid"; // published in the SSAG's own web page
-    ms connectTimeout{5000};
+    ms connectTimeout{2500};     // for each try; the SSAG normally needs about 1 s, mostly waiting for its heartbeat
+    ms connectPause{200};        // between tries
+    std::function<void(int tryNumber, const std::string& why)> onConnectFailure; // after each failed try
     ms replyTimeout{1500};
     int replyAttempts = 4;       // just after power-on, some commands get no reply
     ms autoExposureSettle{1500}; // a late automatic change can overwrite settings sent sooner
@@ -70,7 +74,8 @@ public:
     Client& operator=(const Client&) = delete;
 
     // Connects, starts Live View and turns auto-exposure off. Refuses if the SSAG is guiding.
-    void connect(std::stop_token stop = {});
+    // Starts afresh if the SSAG does not answer, at most `tries` times in all.
+    void connect(std::stop_token stop = {}, int tries = kConnectTries);
     // Puts the exposure settings back, stops Live View and disconnects. Never throws.
     void disconnect() noexcept;
     bool connected() const;

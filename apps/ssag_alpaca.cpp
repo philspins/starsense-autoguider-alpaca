@@ -8,6 +8,7 @@
 #include <atomic>
 #include <csignal>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -118,6 +119,13 @@ int main(int argc, char** argv) {
         if (log) server.log = [&](const std::string& line) {
             std::lock_guard lock(mutex);
             std::cout << line << std::endl;
+        };
+        camera.ssag.onConnectFailure = [&](int n, const std::string& why) {
+            const std::time_t now = std::time(nullptr);
+            char at[16];
+            std::strftime(at, sizeof at, "%H:%M:%S", std::localtime(&now));
+            std::lock_guard lock(mutex);
+            std::cout << at << "  connection try " << n << " failed: " << why << std::endl;
         };
         alpaca::Camera device(camera);
         alpaca::Server web(device, server);

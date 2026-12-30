@@ -130,6 +130,72 @@ TEST_CASE("raw frames do not pile up in the SSAG's memory") {
 }
 }
 
+TEST_SUITE("client-connect") {
+
+TEST_CASE("an unanswered login is tried again, five times at most") {
+    Rig rig;
+    rig.options.connectTimeout = 500ms;
+    std::vector<int> failed;
+    rig.options.onConnectFailure = [&](int n, const std::string&) { failed.push_back(n); };
+    SUBCASE("the second try is answered") {
+        rig.sim.ignoreLogins(1);
+        Client c(rig.options);
+        c.connect();
+        CHECK(rig.sim.logins() == 2);
+        CHECK(failed == std::vector{1});
+        CHECK(exposureIs(c.capture({10'000, 0}), 10'000));
+    }
+    SUBCASE("the fifth try is answered") {
+        rig.sim.ignoreLogins(4);
+        Client c(rig.options);
+        c.connect();
+        CHECK(rig.sim.logins() == 5);
+        CHECK(exposureIs(c.capture({10'000, 0}), 10'000));
+    }
+    SUBCASE("none is answered") {
+        rig.sim.ignoreLogins(100);
+        Client c(rig.options);
+        std::string message;
+        try { c.connect(); } catch (const Error& e) { message = e.what(); }
+        CHECK(message.find("did not answer") != std::string::npos);
+        CHECK(message.find("tried 5 times") != std::string::npos);
+        CHECK(failed == std::vector{1, 2, 3, 4, 5});
+        std::this_thread::sleep_for(1s);
+        CHECK(rig.sim.logins() == 5);
+        rig.sim.ignoreLogins(0);
+        c.connect(); // asking again works
+        CHECK(c.connected());
+    }
+}
+
+TEST_CASE("only an unanswered login is tried again") {
+    Rig rig;
+    SUBCASE("not a refused one") {
+        rig.options.password = "nope";
+        Client c(rig.options);
+        CHECK(failure([&] { c.connect(); }) == ErrorKind::Connection);
+    }
+    SUBCASE("not while guiding") {
+        rig.sim.setMode("AUTOGUIDING");
+        Client c(rig.options);
+        CHECK(failure([&] { c.connect(); }) == ErrorKind::Busy);
+        CHECK(rig.sim.mode() == "AUTOGUIDING");
+    }
+    CHECK(rig.sim.logins() == 1);
+}
+
+TEST_CASE("the tries stop when told to") {
+    Rig rig;
+    rig.sim.ignoreLogins(100);
+    Client c(rig.options);
+    std::stop_source source;
+    std::jthread later([&] { std::this_thread::sleep_for(300ms); source.request_stop(); });
+    const auto t = Clock::now();
+    CHECK(failure([&] { c.connect(source.get_token()); }) == ErrorKind::Aborted);
+    CHECK(since(t) < 2);
+}
+}
+
 TEST_SUITE("client-gain") {
 
 TEST_CASE("a frame really has the gain its header says") {
@@ -326,12 +392,13 @@ TEST_CASE("a missing SSAG or a wrong login is reported") {
     wrong.password = "nope";
     Client a(wrong);
     CHECK(failure([&] { a.connect(); }) == ErrorKind::Connection);
-    const auto gone = rig.options;
+    auto gone = rig.options;
+    gone.connectTimeout = 500ms;
     rig.sim.stop();
     Client b(gone);
     const auto t = Clock::now();
     CHECK(failure([&] { b.connect(); }) == ErrorKind::Connection);
-    CHECK(since(t) < 5);
+    CHECK(since(t) < 4.5); // five tries of 0.5 s, and the pauses between them
     CHECK(failure([&] { b.capture({1000, 0}); }) == ErrorKind::Connection);
 }
 

@@ -74,6 +74,7 @@ struct Simulator::Impl {
     int oldGain = 7;                   // in use until gainLag after gainChangedAt
     Clock::time_point gainChangedAt{};
     bool rawRequested = false, rawFull = false;
+    int loginCount = 0, ignoreLogin = 0;
     int ignore = 0, refuse = 0, lose = 0, corrupt = 0;
     bool silent = false;
 
@@ -147,6 +148,11 @@ struct Simulator::Impl {
     void onPacket(ix::WebSocket& socket, Session& session, const mqtt::Packet& p) {
         if (p.type == mqtt::Type::Connect) {
             const auto c = mqtt::parseConnect(p);
+            {
+                std::lock_guard lock(mutex);
+                ++loginCount;
+                if (ignoreLogin > 0) { --ignoreLogin; return; }
+            }
             session.loggedIn = c.user == options.user && c.password == options.password;
             socket.sendBinary(mqtt::encodeConnAck(session.loggedIn ? 0 : 5));
         } else if (!session.loggedIn) {
@@ -433,6 +439,8 @@ void Simulator::changeFromWebPage(std::int64_t us, int gain, bool automatic) {
     impl_->publishSensor();
 }
 void Simulator::ignoreCommands(int n) { std::lock_guard l(impl_->mutex); impl_->ignore = n; }
+void Simulator::ignoreLogins(int n) { std::lock_guard l(impl_->mutex); impl_->ignoreLogin = n; }
+int Simulator::logins() const { std::lock_guard l(impl_->mutex); return impl_->loginCount; }
 void Simulator::refuseCommands(int n) { std::lock_guard l(impl_->mutex); impl_->refuse = n; }
 void Simulator::loseRawFrames(int n) { std::lock_guard l(impl_->mutex); impl_->lose = n; }
 void Simulator::corruptRawFrames(int n) { std::lock_guard l(impl_->mutex); impl_->corrupt = n; }
