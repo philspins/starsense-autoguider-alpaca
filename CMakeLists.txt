@@ -21,6 +21,7 @@ find_package(Threads REQUIRED)
 
 if(MSVC)
   add_compile_options(/W4 /permissive- /utf-8)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS _WINSOCK_DEPRECATED_NO_WARNINGS) # getenv, inet_addr
 else()
   add_compile_options(-Wall -Wextra)
 endif()
@@ -32,6 +33,12 @@ target_link_libraries(ssag PUBLIC ixwebsocket nlohmann_json::nlohmann_json Threa
 add_library(ssag_sim STATIC src/sim/simulator.cpp)
 target_link_libraries(ssag_sim PUBLIC ssag)
 
+add_library(ssag_alpaca STATIC src/alpaca/image.cpp src/alpaca/camera.cpp src/alpaca/server.cpp src/alpaca/discovery.cpp)
+target_link_libraries(ssag_alpaca PUBLIC ssag)
+target_compile_definitions(ssag_alpaca PRIVATE SSAG_ALPACA_VERSION="${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
+
+add_executable(ssag-alpaca apps/ssag_alpaca.cpp)
+target_link_libraries(ssag-alpaca PRIVATE ssag_alpaca)
 add_executable(ssag-capture apps/ssag_capture.cpp)
 target_link_libraries(ssag-capture PRIVATE ssag)
 add_executable(ssag-simulator apps/ssag_simulator.cpp)
@@ -42,12 +49,14 @@ if(BUILD_TESTING)
   FetchContent_Declare(doctest GIT_REPOSITORY https://github.com/doctest/doctest GIT_TAG v2.5.3 GIT_SHALLOW TRUE)
   set(DOCTEST_WITH_TESTS OFF CACHE INTERNAL "")
   FetchContent_MakeAvailable(doctest)
-  add_executable(ssag-tests tests/main.cpp tests/test_mqtt.cpp tests/test_fits.cpp tests/test_client.cpp)
-  target_link_libraries(ssag-tests PRIVATE ssag_sim doctest::doctest)
+  add_executable(ssag-tests tests/main.cpp tests/test_mqtt.cpp tests/test_fits.cpp tests/test_client.cpp tests/test_alpaca.cpp)
+  target_link_libraries(ssag-tests PRIVATE ssag_sim ssag_alpaca doctest::doctest)
   target_compile_definitions(ssag-tests PRIVATE SAMPLE_FITS="${CMAKE_SOURCE_DIR}/samples/flat-20ms-gain0.fits")
   # One CTest entry per suite, so "ctest -j" runs them side by side.
-  foreach(suite mqtt fits client-basic client-settings client-timing client-faults)
+  foreach(suite mqtt fits client-basic client-settings client-timing client-faults
+                alpaca-image alpaca-api alpaca-exposure alpaca-link)
     add_test(NAME ${suite} COMMAND ssag-tests --test-suite=${suite} --no-skipped-summary)
-    set_tests_properties(${suite} PROPERTIES TIMEOUT 60)
+    set_tests_properties(${suite} PROPERTIES TIMEOUT 60
+      FAIL_REGULAR_EXPRESSION "test cases: +0 ") # a misspelled suite runs nothing and would pass
   endforeach()
 endif()
