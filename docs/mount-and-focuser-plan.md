@@ -105,6 +105,17 @@ hand control's USB cable can pass the same commands on; it would only have to be
 | 3.6 | Real motors: small moves, stop, tracking speeds | yes, indoors is fine |
 | 3.7 | One-button alignment with the guide camera; measure the angle between it and the main camera | yes, clear sky |
 
+Status on 30 December 2026: 3.2 to 3.4 are done (`src/celestron/motors.*`, `alignment.*`, `src/alpaca/telescope.*`),
+and in 3.5 ConformU's conformance check passes; N.I.N.A. and Polaris with the simulated mount are left. The one-button
+alignment is written and works with a simulated solver. On a simulated mount turned by 12° and leaning by 1°, four
+solved places bring GoTos and tracking within 0.03° everywhere. This replaces the driver of 2.3.
+
+Not in the simulation, so real results will be worse: play in the gears, bending, and refraction (0.1° at an altitude of 10°).
+
+To find out in 3.6: which way each motor counts and turns, whether speeds are in the expected unit, how close slow
+GoTos end, whether the angles start at 0 when switched on, and whether the motors work without the start-up commands
+that INDI sends when there is no hand control.
+
 What must be decided or found out:
 - **Who solves the pictures for the one-button alignment.** The SSAG has its own sky recognition, which would need no
   extra program, but how to use it must be worked out under the stars. Otherwise ASTAP, which N.I.N.A. can use too.

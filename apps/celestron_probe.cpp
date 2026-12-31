@@ -2,7 +2,6 @@
 #include "alpaca/focuser.hpp"
 #include "alpaca/telescope.hpp"
 #include "celestron/hand_control.hpp"
-#include "celestron/packet.hpp"
 #include "sim/focus_motor.hpp"
 #include "sim/mount.hpp"
 
@@ -32,51 +31,23 @@ void line(const char* name, F&& f) {
     std::fflush(stdout);
 }
 
-void readMount(std::unique_ptr<ByteStream> stream) {
-    HandControl h(std::move(stream));
-    h.synchronise(); // throws if nothing there speaks this language
-    line("hand control version", [&] { return text(h.version()); });
-    line("mount", [&] { const int m = h.model(); return m == 12 ? std::string("NexStar 6/8 SE") : "model number " + std::to_string(m); });
-    for (const auto a : {Axis::Azimuth, Axis::Altitude})
-        line(a == Axis::Azimuth ? "azimuth motor version" : "altitude motor version", [&] {
-            const auto v = h.motorVersion(a);
-            return text(v) + (v >= Version{6, 12} ? " (new enough for guide pulses)" : " (too old for guide pulses)");
-        });
-    line("aligned", [&] { return h.aligned() ? "yes" : "no"; });
-    line("tracking", [&] {
-        const char* names[] = {"off", "alt-azimuth", "equatorial north", "equatorial south"};
-        return names[static_cast<int>(h.tracking())];
-    });
-    line("GoTo in progress", [&] { return h.goingTo() ? "yes" : "no"; });
-    line("clock", [&] {
-        const auto s = std::chrono::duration_cast<std::chrono::seconds>(h.time() - std::chrono::system_clock::now()).count();
-        return std::to_string(s) + " s from this computer's clock";
-    });
-    line("location", [&] { const auto s = h.site(); return s.latitude == 0 && s.longitude == 0 ? "not set" : "set (not shown)"; });
-    line("azimuth, altitude", [&] {
-        const auto d = h.direction();
+void readMotors(std::unique_ptr<MotorLink> link) {
+    Motors m(std::move(link));
+    for (const auto a : {Axis::Azimuth, Axis::Altitude}) line(a == Axis::Azimuth ? "azimuth motor version" : "altitude motor version", [&] { return text(m.version(a)); });
+    line("motor angles", [&] {
+        const auto a = m.angles();
         char s[64];
-        std::snprintf(s, sizeof s, "%.3f, %.3f degrees", d.azimuth, d.altitude);
+        std::snprintf(s, sizeof s, "azimuth %.3f, altitude %.3f degrees", a.azimuth, a.altitude);
         return std::string(s);
     });
 }
 
-// The focus motor's USB cable also reaches the mount's motors, if the motor is plugged into the mount's AUX port.
-void readMotors(std::unique_ptr<ByteStream> stream) {
-    AuxLink link(std::move(stream), std::chrono::milliseconds(1'000), 3);
-    for (const auto d : {Device::Azimuth, Device::Altitude}) {
-        const bool azimuth = d == Device::Azimuth;
-        line(azimuth ? "azimuth motor version" : "altitude motor version", [&] {
-            const auto b = link.send(d, Command::GetVersion, {}, 2);
-            return text({b[0], b[1]});
-        });
-        line(azimuth ? "azimuth motor angle" : "altitude motor angle", [&] {
-            const auto b = link.send(d, Command::GetPosition, {}, 3);
-            char s[32];
-            std::snprintf(s, sizeof s, "%.3f degrees", (b[0] << 16 | b[1] << 8 | b[2]) / 16777216.0 * 360);
-            return std::string(s);
-        });
-    }
+void readHandControl(std::unique_ptr<ByteStream> stream) {
+    auto h = std::make_unique<HandControl>(std::move(stream));
+    h->synchronise(); // throws if nothing there speaks this language
+    line("hand control version", [&] { return text(h->version()); });
+    line("mount", [&] { const int m = h->model(); return m == 12 ? std::string("NexStar 6/8 SE") : "model number " + std::to_string(m); });
+    readMotors(std::move(h));
 }
 
 void readFocuser(alpaca::FocuserOptions o) {
@@ -115,15 +86,17 @@ int main(int argc, char** argv) {
     };
     sim::Mount mount({});
     sim::FocusMotor motor(1'000, 41'000, 21'000, 4'000);
+    motor.plugInto(mount);
+    const auto cable = std::make_shared<AuxPort>([&] { return simulate ? motor.open() : alpaca::openFocuserPort(focuserPort); });
     section(simulate ? "Mount through the focus motor's cable (simulated)" : "Mount through the focus motor's cable", [&] {
-        readMotors(simulate ? motor.open() : alpaca::openFocuserPort(focuserPort));
+        readMotors(cable->link(std::chrono::milliseconds(1'000), 3));
     });
-    section(simulate ? "Mount through the hand control (simulated)" : "Mount through the hand control", [&] {
-        readMount(simulate ? mount.open() : alpaca::openMountPort(mountPort));
+    section(simulate ? "Mount through the hand control (simulated)" : "Mount through the hand control (only needed if the above fails)", [&] {
+        readHandControl(simulate ? mount.openHandControl() : alpaca::openMountPort(mountPort));
     });
     section(simulate ? "Focus motor (simulated)" : "Focus motor", [&] {
         alpaca::FocuserOptions o;
-        o.open = [&] { return simulate ? motor.open() : alpaca::openFocuserPort(focuserPort); };
+        o.cable = cable;
         readFocuser(std::move(o));
     });
     return good ? 0 : 1;

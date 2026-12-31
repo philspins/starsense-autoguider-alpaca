@@ -1,6 +1,5 @@
 // Where things are in the sky: right ascension and declination against azimuth and altitude.
-// Without refraction or the fine corrections, so good to about an arcminute. Not for pointing the mount,
-// which its hand control does, but for limits and simulation.
+// Without refraction, which raises things by 0.03 degrees at an altitude of 30, 0.05 at 20 and 0.16 at 5.
 #pragma once
 #include <chrono>
 

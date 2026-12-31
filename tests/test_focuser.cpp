@@ -46,7 +46,7 @@ struct Rig {
     std::unique_ptr<Focuser> focuser;
 
     explicit Rig(std::function<void(FocuserOptions&)> change = {}) {
-        options.open = [this] { return motor.open(); };
+        options.cable = std::make_shared<celestron::AuxPort>([this] { return motor.open(); });
         options.replyTimeout = 60ms;
         options.movingPoll = 10ms;
         options.idlePoll = 30ms;

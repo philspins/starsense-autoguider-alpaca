@@ -39,7 +39,7 @@ int axisNumber(const Parameters& p) {
 
 } // namespace
 
-DeviceApi telescopeApi(Telescope& mount, std::string uniqueId, std::function<void(double, double)> saveLimits) {
+DeviceApi telescopeApi(Telescope& mount, std::string uniqueId, std::function<void()> save) {
     DeviceApi api;
     api.type = "telescope";
     api.name = "NexStar SE Mount";
@@ -89,9 +89,18 @@ DeviceApi telescopeApi(Telescope& mount, std::string uniqueId, std::function<voi
     gets["altitude"] = [&mount] { return json(mount.direction().altitude); };
     gets["siderealtime"] = [&mount] { return json(mount.siderealTime()); };
     gets["utcdate"] = [&mount] { return json(iso(mount.time())); };
-    gets["sitelatitude"] = [&mount] { return json(mount.site().latitude); };
-    gets["sitelongitude"] = [&mount] { return json(mount.site().longitude); };
-    // The hand control does not know its elevation. Nothing here depends on it: it is kept for clients, and starts at sea level.
+    gets["sitelatitude"] = [&mount, online] { online(); return json(mount.site()->latitude); };
+    gets["sitelongitude"] = [&mount, online] { online(); return json(mount.site()->longitude); };
+    const auto setSite = [&mount, online, save](std::optional<double> latitude, std::optional<double> longitude) {
+        online(); // so there is a site already
+        const auto s = *mount.site();
+        mount.setSite({latitude.value_or(s.latitude), longitude.value_or(s.longitude)});
+        if (save) save();
+        return json();
+    };
+    puts["sitelatitude"] = [setSite](const Parameters& p) { return setSite(p.number<double>("SiteLatitude"), std::nullopt); };
+    puts["sitelongitude"] = [setSite](const Parameters& p) { return setSite(std::nullopt, p.number<double>("SiteLongitude")); };
+    // Nothing here depends on the elevation: it is kept for clients, and starts at sea level.
     const auto elevation = std::make_shared<std::atomic<double>>(0.0);
     gets["siteelevation"] = [online, elevation] { online(); return json(elevation->load()); };
     puts["siteelevation"] = [online, elevation](const Parameters& p) {
@@ -151,7 +160,7 @@ DeviceApi telescopeApi(Telescope& mount, std::string uniqueId, std::function<voi
         return json();
     };
 
-    // What it cannot do. The hand control keeps the time and place: changing them would spoil its alignment.
+    // What it cannot do. The time is this computer's.
     const auto refuse = [&](const std::string& n, std::function<void(const Parameters&)> check) {
         puts[n] = [online, missing, n, check](const Parameters& p) -> json { check(p); online(); throw missing(n); };
     };
@@ -169,40 +178,76 @@ DeviceApi telescopeApi(Telescope& mount, std::string uniqueId, std::function<voi
     refuse("doesrefraction", [](const Parameters& p) { p.boolean("DoesRefraction"); });
     const std::pair<const char*, const char*> numbers[] = {
         {"declinationrate", "DeclinationRate"}, {"rightascensionrate", "RightAscensionRate"}, {"guideratedeclination", "GuideRateDeclination"},
-        {"guideraterightascension", "GuideRateRightAscension"}, {"sitelatitude", "SiteLatitude"}, {"sitelongitude", "SiteLongitude"}};
+        {"guideraterightascension", "GuideRateRightAscension"}};
     for (const auto& [n, parameter] : numbers) refuse(n, [key = std::string(parameter)](const Parameters& p) { p.number<double>(key); });
     for (const std::string n : {"slewtoaltaz", "slewtoaltazasync", "synctoaltaz"})
         refuse(n, [](const Parameters& p) { p.number<double>("Azimuth"); p.number<double>("Altitude"); });
 
-    api.setup = [&mount, saveLimits](const std::string* form, const std::string& address) {
+    api.setup = [&mount, save](const std::string* form, const std::string& address) {
         std::string s = "<h1>Mount setup</h1>";
         if (form) {
             const Parameters p(*form, true);
-            const Limits wanted{p.number<double>("lowest"), p.number<double>("highest")};
+            const auto action = p.text("action");
+            std::string done;
             try {
-                mount.setLimits(wanted);
-                if (saveLimits) saveLimits(wanted.lowest, wanted.highest);
-                s += "<p><strong>Saved.</strong></p>";
+                if (action == "connect") mount.connect();
+                else if (action == "align") mount.align();
+                else if (action == "stop") mount.stop();
+                else if (action == "startover") mount.startOver();
+                else if (action == "save") {
+                    const celestron::Site site{p.number<double>("latitude"), p.number<double>("longitude")};
+                    const Limits limits{p.number<double>("lowest"), p.number<double>("highest")};
+                    mount.setLimits(limits);
+                    const auto old = mount.site();
+                    if (!old || old->latitude != site.latitude || old->longitude != site.longitude) mount.setSite(site);
+                    if (save) save();
+                    done = "Saved.";
+                } else throw BadRequest("unknown action");
+                if (!done.empty()) s += "<p><strong>" + done + "</strong></p>";
             } catch (const DeviceError& e) {
-                s += "<p><strong>Nothing was changed: " + std::string(e.what()) + ".</strong></p>";
+                s += "<p><strong>That did not work: " + std::string(e.what()) + ".</strong></p>";
             }
         }
-        try {
-            s += "<p>Azimuth " + text(mount.direction().azimuth) + "°, altitude " + text(mount.direction().altitude) + "°. Tracking is " + (mount.tracking() ? "on" : "off") +
-                 ". Turned " + text(mount.turned()) + "° in azimuth since connecting. Hand control " + mount.firmware() + ".</p>";
-        } catch (const DeviceError& e) {
-            s += "<p>" + std::string(e.what()) + ".</p>";
+        const auto button = [&](const char* action, const std::string& label) {
+            return "<form method=\"post\" action=\"" + address + "\"><button name=\"action\" value=\"" + action + "\">" + label + "</button></form>";
+        };
+        const bool aligning = mount.aligning(), connected = mount.connected();
+        s += "<h2>Alignment</h2>";
+        if (connected) {
+            try {
+                s += "<p><strong>The mount is " + std::string(aligning ? "being aligned: " : "") + mount.alignment() + ".</strong></p><p>Azimuth " + text(mount.direction().azimuth) + "°, altitude " +
+                     text(mount.direction().altitude) + "°. Tracking is " + (mount.tracking() ? "on" : "off") + ". Turned " + text(mount.turned()) + "° in azimuth. Motors " + mount.firmware() + ".</p>";
+            } catch (const DeviceError& e) {
+                s += "<p>" + std::string(e.what()) + ".</p>";
+            }
+            s += button("stop", "Stop");
+            if (!aligning) {
+                if (mount.canAlign()) s += "<p>The mount turns to about four parts of the sky and takes a picture in each. Make sure that nothing is in its way.</p>" + button("align", "Start the alignment");
+                else s += "<p>To align: in N.I.N.A., go to a target and centre it by plate solving. Do this in about four different parts of the sky.</p>";
+                s += "<p>Every sync from N.I.N.A. or another program, as when it centres a target, also adds to the alignment.</p>";
+                s += "<p>Has the mount been moved? Level the tube, point it roughly north, then:</p>" + button("startover", "Forget the alignment");
+            }
+        } else {
+            s += "<p>Level the tripod and the tube, and point the tube roughly north. The hand control is not needed. Then connect here or in your program.</p>" + button("connect", "Connect");
         }
         if (const auto n = mount.notice(); !n.empty()) s += "<p>Last problem: " + n + ".</p>";
         const auto l = mount.limits();
-        const auto field = [](const std::string& label, const char* name, double v) {
-            return "<p><label>" + label + " <input name=\"" + name + "\" type=\"number\" min=\"-10\" max=\"90\" step=\"any\" required value=\"" + text(v) + "\"></label></p>";
+        const auto site = mount.site();
+        const auto field = [](const std::string& label, const char* name, int limit, const std::string& v) {
+            return "<p><label>" + label + " <input name=\"" + name + "\" type=\"number\" min=\"-" + std::to_string(limit) + "\" max=\"" + std::to_string(limit) + "\" step=\"any\" required value=\"" + v + "\"></label></p>";
         };
-        return s + "<form method=\"post\" action=\"" + address + "\">" + field("Highest altitude, in degrees:", "highest", l.highest) +
-               field("Lowest altitude, in degrees:", "lowest", l.lowest) +
-               "<button>Save</button></form><p>To find the highest: with the camera and all cables attached, raise the tube slowly with the hand control and stop well "
-               "before anything touches the mount. GoTos beyond the limits are refused, and tracking is switched off when it leads beyond them.</p>"
-               "<p>Align the mount on its hand control before connecting, and close CPWI. Setting Cordwrap on the hand control also protects the cables.</p>";
+        const auto exact = [](double v) {
+            char t[32];
+            std::snprintf(t, sizeof t, "%.6g", v);
+            return std::string(t);
+        };
+        s += "<h2>Settings</h2><form method=\"post\" action=\"" + address + "\">" + field("Your latitude, in degrees, north positive:", "latitude", 90, site ? exact(site->latitude) : "") +
+             field("Your longitude, in degrees, east positive (the Americas are negative):", "longitude", 180, site ? exact(site->longitude) : "") +
+             field("Highest altitude, in degrees:", "highest", 90, exact(l.highest)) + field("Lowest altitude, in degrees:", "lowest", 90, exact(l.lowest)) +
+             "<button name=\"action\" value=\"save\">Save</button></form><p>The location stays on this computer. To find the highest altitude: with the cameras, the focus motor and all "
+             "cables attached, raise the tube slowly and stop well before anything touches the mount. GoTos beyond the limits are refused, and tracking is switched off when it leads beyond them.</p>";
+        if (aligning) s += "<script>setTimeout(() => location.replace(\"" + address + "\"), 2000)</script>";
+        return s;
     };
     return api;
 }

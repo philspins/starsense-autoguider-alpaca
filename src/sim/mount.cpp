@@ -2,8 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <deque>
+#include <numbers>
 #include <thread>
 
 namespace celestron::sim {
@@ -11,57 +11,47 @@ namespace {
 
 using Steady = std::chrono::steady_clock;
 
-constexpr double kSidereal = 15.041 / 3600; // degrees per second
-constexpr double kSpeeds[10] = {0, 0.5 * kSidereal, kSidereal, 4 * kSidereal, 8 * kSidereal, 16 * kSidereal, 64 * kSidereal, 1, 3, 5}; // from the manual
-
-std::size_t lengthOf(std::uint8_t c) {
-    switch (c) {
-    case 'K': case 'T': return 2;
-    case 'P': return 8;
-    case 'R': case 'B': case 'S': return 10;
-    case 'r': case 'b': case 's': return 18;
-    case 'W': case 'H': return 9;
-    default: return 1;
-    }
-}
-
-Bytes text(const std::string& s) { return {s.begin(), s.end()}; }
-
-Bytes angles(double a, double b, bool precise) {
-    const auto part = [&](double degrees) {
-        const auto v = static_cast<std::uint32_t>(std::llround(wrap(degrees, 360) / 360 * 16777216.0) & 0xFFFFFF);
-        char out[12];
-        precise ? std::snprintf(out, sizeof out, "%06X00", v) : std::snprintf(out, sizeof out, "%04X", v >> 8);
-        return std::string(out);
-    };
-    return text(part(a) + "," + part(b) + "#");
-}
-
-// Degrees, degrees
-std::pair<double, double> parse(const Bytes& c) {
-    const std::string s(c.begin() + 1, c.end());
-    const auto comma = s.find(',');
-    const double full = std::pow(16.0, static_cast<double>(comma));
-    return {std::stoul(s.substr(0, comma), nullptr, 16) / full * 360, wrapSigned(std::stoul(s.substr(comma + 1), nullptr, 16) / full * 360, 360)};
-}
-
-Bytes degreesMinutesSeconds(double v) {
-    const auto s = std::lround(std::abs(v) * 3600);
-    return {static_cast<std::uint8_t>(s / 3600), static_cast<std::uint8_t>(s / 60 % 60), static_cast<std::uint8_t>(s % 60), static_cast<std::uint8_t>(v < 0)};
-}
+double rad(double degrees) { return degrees * std::numbers::pi / 180; }
 
 } // namespace
 
-class Mount::Stream : public ByteStream {
+class Mount::Cable : public ByteStream {
 public:
-    explicit Stream(Mount& m) : mount_(m) {}
+    explicit Cable(Mount& m) : mount_(m) {}
+    void write(const Bytes& data) override {
+        check();
+        parser_.add(data);
+        while (const auto p = parser_.next()) mount_.receive(encode(*p), out_);
+    }
+    Bytes read(std::chrono::milliseconds timeout) override {
+        check();
+        if (out_.empty()) std::this_thread::sleep_for(timeout);
+        Bytes all;
+        all.swap(out_);
+        return all;
+    }
+    void discardInput() override { out_.clear(); }
 
+private:
+    void check() const {
+        std::lock_guard lock(mount_.mutex_);
+        if (mount_.faults_.unplugged) throw LinkError("the simulated mount is unplugged");
+    }
+    Mount& mount_;
+    Parser parser_;
+    Bytes out_;
+};
+
+class Mount::HandControlCable : public ByteStream {
+public:
+    explicit HandControlCable(Mount& m) : mount_(m) {}
     void write(const Bytes& data) override {
         std::lock_guard lock(mount_.mutex_);
         check();
         in_.insert(in_.end(), data.begin(), data.end());
-        while (!in_.empty() && in_.size() >= lengthOf(in_[0])) {
-            const auto end = in_.begin() + static_cast<std::ptrdiff_t>(lengthOf(in_[0]));
+        const auto length = [&]() -> std::size_t { return in_[0] == 'K' ? 2 : in_[0] == 'P' ? 8 : 1; };
+        while (!in_.empty() && in_.size() >= length()) {
+            const auto end = in_.begin() + static_cast<std::ptrdiff_t>(length());
             const Bytes command(in_.begin(), end);
             in_.erase(in_.begin(), end);
             auto& f = mount_.faults_;
@@ -69,14 +59,14 @@ public:
                 --f.silent;
                 continue;
             }
-            auto reply = mount_.answer(command);
+            auto reply = answer(command);
             if (f.unanswered > 0) {
                 --f.unanswered;
                 continue;
             }
             if (f.damaged > 0 && !reply.empty()) {
                 --f.damaged;
-                reply[reply.size() / 2] ^= 0x40;
+                reply.back() ^= 0x40;
             }
             auto when = Steady::now();
             if (f.late > 0) {
@@ -93,7 +83,7 @@ public:
                 std::lock_guard lock(mount_.mutex_);
                 check();
                 Bytes part;
-                while (!out_.empty() && out_.front().first <= Steady::now() && part.size() < 5) { // in small pieces
+                while (!out_.empty() && out_.front().first <= Steady::now() && part.size() < 2) { // in small pieces
                     part.push_back(out_.front().second);
                     out_.pop_front();
                 }
@@ -108,6 +98,21 @@ public:
     }
 
 private:
+    Bytes answer(const Bytes& c) {
+        switch (c[0]) {
+        case 'K': return {c[1], '#'};
+        case 'V': return {5, 31, '#'};
+        case 'm': return {12, '#'};
+        case 'P': {
+            const auto count = std::clamp<std::ptrdiff_t>(c[1] - 1, 0, 3);
+            auto b = mount_.carryOut(c[2], c[3], Bytes(c.begin() + 4, c.begin() + 4 + count));
+            if (!b) b = Bytes(c[7] + 1u, 0); // garbage, one byte too many
+            b->push_back('#');
+            return *b;
+        }
+        default: return {}; // a command we do not use
+        }
+    }
     void check() const {
         if (mount_.faults_.unplugged) throw LinkError("the simulated hand control is unplugged");
     }
@@ -116,184 +121,155 @@ private:
     std::deque<std::pair<Steady::time_point, std::uint8_t>> out_;
 };
 
-Mount::Mount(Options o)
-    : options_(o), aligned_(o.aligned), azimuth_(o.direction.azimuth), altitude_(o.direction.altitude), startAzimuth_(o.direction.azimuth), offset_(o.pointingError),
-      tracking_(o.aligned ? Tracking::AltAz : Tracking::Off) {}
+Mount::Mount(Options o) : options_(o), site_(o.site) {}
 
 std::unique_ptr<ByteStream> Mount::open() {
     std::lock_guard lock(mutex_);
+    if (faults_.unplugged) throw LinkError("the simulated mount is unplugged");
+    return std::make_unique<Cable>(*this);
+}
+std::unique_ptr<ByteStream> Mount::openHandControl() {
+    std::lock_guard lock(mutex_);
     if (faults_.unplugged) throw LinkError("the simulated hand control is unplugged");
-    return std::make_unique<Stream>(*this);
+    return std::make_unique<HandControlCable>(*this);
 }
 
-void Mount::forgetAlignment() {
+void Mount::receive(const Bytes& raw, Bytes& out) {
     std::lock_guard lock(mutex_);
-    step();
-    aligned_ = goingTo_ = false;
-    tracking_ = Tracking::Off;
+    if (faults_.silent > 0) {
+        --faults_.silent;
+        return;
+    }
+    const auto answer = carryOut(raw[3], raw[4], Bytes(raw.begin() + 5, raw.end() - 1));
+    if (!answer) return;
+    if (faults_.unanswered > 0) {
+        --faults_.unanswered;
+        return;
+    }
+    auto reply = encode({raw[3], raw[2], raw[4], *answer});
+    if (faults_.damaged > 0) {
+        --faults_.damaged;
+        reply[reply.size() / 2] ^= 0x40;
+    }
+    out.insert(out.end(), reply.begin(), reply.end());
 }
+
 void Mount::set(const Faults& f) {
     std::lock_guard lock(mutex_);
     step();
     faults_ = f;
 }
+void Mount::switchOffAndOn() {
+    std::lock_guard lock(mutex_);
+    step();
+    for (auto& m : motors_) m = {m.angle, m.angle, 0, 0, std::nullopt, 0};
+}
+void Mount::knock(double azimuth) {
+    std::lock_guard lock(mutex_);
+    knocked_ += azimuth;
+}
+
+void Mount::setSite(Site s) {
+    std::lock_guard lock(mutex_);
+    site_ = s;
+}
+
+std::chrono::system_clock::time_point Mount::time() const {
+    std::lock_guard lock(mutex_);
+    step();
+    return begin_ + std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::duration<double>(elapsed_));
+}
+Horizontal Mount::pointing() const {
+    // The tube in the mount's own frame (north, east, up), looking a little to the right of where it should.
+    const double alt = rad(motors_[1].angle + options_.altitudeZero), side = rad(options_.sideways);
+    const double forward = std::cos(alt) * std::cos(side), right = std::sin(side);
+    double up = std::sin(alt) * std::cos(side);
+    const double az = rad(motors_[0].angle + options_.azimuthZero + knocked_);
+    double north = forward * std::cos(az) - right * std::sin(az), east = forward * std::sin(az) + right * std::cos(az);
+    // Then the whole mount leans: first around the north axis, then around the east axis.
+    const double n = rad(options_.tiltNorth), e = rad(options_.tiltEast);
+    const double east2 = east * std::cos(n) - up * std::sin(n), up2 = east * std::sin(n) + up * std::cos(n);
+    const double north2 = north * std::cos(e) + up2 * std::sin(e);
+    up = -north * std::sin(e) + up2 * std::cos(e);
+    return {wrap(std::atan2(east2, north2) * 180 / std::numbers::pi, 360), std::asin(std::clamp(up, -1.0, 1.0)) * 180 / std::numbers::pi};
+}
 Horizontal Mount::direction() const {
     std::lock_guard lock(mutex_);
     step();
-    return actual();
+    return pointing();
 }
 Equatorial Mount::position() const {
+    const auto t = time();
     std::lock_guard lock(mutex_);
-    step();
-    return toEquatorial(actual(), sidereal(), options_.site.latitude);
+    return toEquatorial(pointing(), siderealHours(t, site_.longitude), site_.latitude);
 }
 double Mount::azimuthTurned() const {
     std::lock_guard lock(mutex_);
     step();
-    return azimuth_ - startAzimuth_;
+    return motors_[0].angle;
 }
-bool Mount::turning() const {
+double Mount::speed() const {
     std::lock_guard lock(mutex_);
     step();
-    return !faults_.stuck && (goingTo_ || speedAz_ != 0 || speedAlt_ != 0);
+    if (faults_.stuck) return 0;
+    double fastest = 0;
+    for (const auto& m : motors_) fastest = std::max(fastest, m.target ? m.goSpeed : std::abs(m.move != 0 ? m.move : m.steady));
+    return fastest;
 }
-bool Mount::tracks() const {
+int Mount::count(Command c) const {
     std::lock_guard lock(mutex_);
-    step();
-    return !faults_.stuck && !goingTo_ && speedAz_ == 0 && speedAlt_ == 0 && tracking_ == Tracking::AltAz && !upset_;
-}
-std::string Mount::received() const {
-    std::lock_guard lock(mutex_);
-    return received_;
+    return counts_[static_cast<std::uint8_t>(c)];
 }
 
-double Mount::sidereal() const {
-    return wrap(siderealHours(options_.time, options_.site.longitude) + elapsed_ / 3600 * 1.00273790935, 24);
-}
-
-Equatorial Mount::believed() const {
-    const auto e = toEquatorial(actual(), sidereal(), options_.site.latitude);
-    return {wrap(e.ra + offset_.ra, 24), std::clamp(e.dec + offset_.dec, -90.0, 90.0)};
-}
-
-// Moves everything on to the present, in one go if it can.
 void Mount::step() const {
     const auto now = Steady::now();
-    double dt = std::chrono::duration<double>(now - last_).count() * options_.timeScale;
+    const double dt = std::chrono::duration<double>(now - last_).count() * options_.timeScale;
     last_ = now;
-    if (faults_.stuck) {
-        elapsed_ += dt;
-        return;
-    }
-    if (goingTo_) {
-        const Equatorial real{wrap(goal_.ra - offset_.ra, 24), goal_.dec - offset_.dec};
-        const auto to = toHorizontal(real, sidereal() + dt / 3600, options_.site.latitude);
-        const double az = wrapSigned(to.azimuth - wrap(azimuth_, 360), 360), alt = to.altitude - altitude_, way = options_.goToSpeed * dt;
-        azimuth_ += std::clamp(az, -way, way);
-        altitude_ += std::clamp(alt, -way, way);
-        elapsed_ += dt;
-        if (std::max(std::abs(az), std::abs(alt)) > way) return;
-        goingTo_ = false;
-        return;
-    }
-    if (speedAz_ == 0 && speedAlt_ == 0 && tracking_ == Tracking::AltAz && !upset_) {
-        const auto e = toEquatorial(actual(), sidereal(), options_.site.latitude);
-        elapsed_ += dt;
-        const auto to = toHorizontal(e, sidereal(), options_.site.latitude);
-        azimuth_ += wrapSigned(to.azimuth - wrap(azimuth_, 360), 360) + options_.drift.azimuth * dt;
-        altitude_ = std::clamp(to.altitude + options_.drift.altitude * dt, -90.0, 90.0);
-        return;
-    }
     elapsed_ += dt;
-    azimuth_ += speedAz_ * dt;
-    altitude_ = std::clamp(altitude_ + speedAlt_ * dt, -90.0, 90.0);
+    if (faults_.stuck) return;
+    for (auto& m : motors_) {
+        if (m.target) {
+            const double left = *m.target - m.angle, way = m.goSpeed * dt;
+            if (std::abs(left) <= way) {
+                m.angle = *m.target;
+                m.target.reset();
+            } else m.angle += std::copysign(way, left);
+        } else m.angle += (m.move != 0 ? m.move : m.steady * (1 + options_.slip)) * dt;
+    }
 }
 
-Bytes Mount::answer(const Bytes& c) {
+std::optional<Bytes> Mount::carryOut(std::uint8_t device, std::uint8_t command, const Bytes& data) {
+    if (faults_.motorsGone || (device != 0x10 && device != 0x11)) return std::nullopt;
     step();
-    received_ += static_cast<char>(c[0]);
-    const Bytes ok{'#'};
-    switch (c[0]) {
-    case 'K': return {c[1], '#'};
-    case 'V': return {5, 31, '#'};
-    case 'm': return {12, '#'};
-    case 'J': return {static_cast<std::uint8_t>(aligned_), '#'};
-    case 'L': return {static_cast<std::uint8_t>(goingTo_ ? '1' : '0'), '#'};
-    case 't': return {static_cast<std::uint8_t>(tracking_), '#'};
-    case 'E': case 'e': {
-        const auto e = aligned_ ? believed() : Equatorial{azimuth_ / 15, altitude_}; // meaningless if not aligned
-        return angles(e.ra * 15, e.dec, c[0] == 'e');
+    ++counts_[command];
+    auto& m = motors_[device - 0x10];
+    const auto number = [&] { return static_cast<double>(data[0] << 16 | data[1] << 8 | data[2]); };
+    switch (static_cast<Command>(command)) {
+    case Command::GetVersion: return Bytes{static_cast<std::uint8_t>(options_.motors.major), static_cast<std::uint8_t>(options_.motors.minor)};
+    case Command::GetPosition: {
+        const auto v = static_cast<std::uint32_t>(std::llround(wrap(m.angle - m.zero, 360) / 360 * 16777216.0) & 0xFFFFFF);
+        return Bytes{static_cast<std::uint8_t>(v >> 16), static_cast<std::uint8_t>(v >> 8), static_cast<std::uint8_t>(v)};
     }
-    case 'Z': case 'z':
-        return aligned_ ? angles(azimuth_, altitude_, c[0] == 'z')
-                                : angles(azimuth_ - startAzimuth_, altitude_ - options_.direction.altitude, c[0] == 'z');
-    case 'w': {
-        auto b = degreesMinutesSeconds(options_.site.latitude);
-        const auto lon = degreesMinutesSeconds(options_.site.longitude);
-        b.insert(b.end(), lon.begin(), lon.end());
-        b.push_back('#');
-        return b;
+    case Command::GotoFast: case Command::GotoSlow: {
+        if (data.size() != 3) return std::nullopt;
+        double way = wrapSigned(number() / 16777216.0 * 360 - (m.angle - m.zero), 360);
+        if (faults_.longWay && device == 0x10) way -= std::copysign(360, way);
+        m.target = m.angle + way + (std::abs(way) > 0.1 ? std::copysign(options_.off, way) : 0);
+        m.goSpeed = command == static_cast<std::uint8_t>(Command::GotoFast) ? options_.fast : options_.slow;
+        m.move = 0;
+        return Bytes{};
     }
-    case 'h': {
-        using namespace std::chrono;
-        const auto t = floor<seconds>(options_.time) + seconds(static_cast<long long>(elapsed_));
-        const auto day = floor<days>(t);
-        const year_month_day d(day);
-        const hh_mm_ss h(t - day);
-        return {static_cast<std::uint8_t>(h.hours().count()), static_cast<std::uint8_t>(h.minutes().count()), static_cast<std::uint8_t>(h.seconds().count()),
-                static_cast<std::uint8_t>(static_cast<unsigned>(d.month())), static_cast<std::uint8_t>(static_cast<unsigned>(d.day())),
-                static_cast<std::uint8_t>(static_cast<int>(d.year()) - 2000), 0, 0, '#'};
-    }
-    case 'T':
-        tracking_ = static_cast<Tracking>(c[1] & 3);
-        upset_ = false;
-        return ok;
-    case 'M':
-        goingTo_ = false; // but not a move: that is the motors' business
-        return ok;
-    case 'R': case 'r': {
-        const auto [ra, dec] = parse(c);
-        const Equatorial wanted{ra / 15, dec};
-        const auto to = toHorizontal({wrap(wanted.ra - offset_.ra, 24), wanted.dec - offset_.dec}, sidereal(), options_.site.latitude);
-        if (!aligned_ || to.altitude < options_.lowest || to.altitude > options_.highest) return ok;
-        goal_ = wanted;
-        goingTo_ = true;
-        upset_ = false;
-        speedAz_ = speedAlt_ = 0;
-        return ok;
-    }
-    case 'S': case 's': {
-        if (!aligned_) return ok;
-        const auto [ra, dec] = parse(c);
-        const auto e = toEquatorial(actual(), sidereal(), options_.site.latitude);
-        offset_ = {wrapSigned(ra / 15 - e.ra, 24), dec - e.dec};
-        return ok;
-    }
-    case 'P': return passThrough(c);
-    default: return {}; // a command we do not use
-    }
-}
-
-Bytes Mount::passThrough(const Bytes& c) {
-    const std::size_t wanted = c[7];
-    const Bytes nobody = [&] { // garbage, one byte too many
-        Bytes b(wanted + 1, 0);
-        b.push_back('#');
-        return b;
-    }();
-    if (faults_.motorsGone || (c[2] != 16 && c[2] != 17)) return nobody;
-    switch (c[3]) {
-    case 254: return {static_cast<std::uint8_t>(options_.motors.major), static_cast<std::uint8_t>(options_.motors.minor), '#'};
-    case 36: case 37: {
-        if (c[1] != 2 || c[4] > 9) return nobody;
-        (c[2] == 16 ? speedAz_ : speedAlt_) = kSpeeds[c[4]] * (c[3] == 36 ? 1 : -1);
-        if (c[4] != 0) {
-            goingTo_ = false;
-            upset_ = tracking_ == Tracking::AltAz;
-        }
-        return {'#'};
-    }
-    default: return nobody; // including guide pulses, which need motor firmware 6.12
+    case Command::SlewDone: return Bytes{static_cast<std::uint8_t>(m.target ? 0 : 0xFF)};
+    case Command::PositiveRate: case Command::NegativeRate:
+        if (data.size() != 3) return std::nullopt;
+        m.steady = number() / 1024 / 3600 * (command == static_cast<std::uint8_t>(Command::PositiveRate) ? 1 : -1);
+        return Bytes{};
+    case Command::MovePositive: case Command::MoveNegative:
+        if (data.size() != 1 || data[0] > 9) return std::nullopt;
+        m.move = data[0] == 0 ? 0 : Motors::kSpeeds[data[0] - 1u] * (command == static_cast<std::uint8_t>(Command::MovePositive) ? 1 : -1);
+        m.target.reset();
+        return Bytes{};
+    default: return std::nullopt;
     }
 }
 

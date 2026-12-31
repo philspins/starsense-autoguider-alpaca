@@ -1,28 +1,12 @@
 #include "celestron/hand_control.hpp"
 
-#include <cmath>
-#include <cstdio>
+#include <stdexcept>
 #include <string>
 
 namespace celestron {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-
-Bytes bytes(const std::string& s) { return {s.begin(), s.end()}; }
-
-// Angles are sent as a fraction of a full turn, of which the upper 24 of 32 bits count.
-std::string turns(double degrees) {
-    const auto v = static_cast<std::uint32_t>(std::llround(wrap(degrees, 360) / 360 * 16777216.0) & 0xFFFFFF) << 8;
-    char out[9];
-    std::snprintf(out, sizeof out, "%08X", v);
-    return out;
-}
-
-std::string pair(Equatorial e) {
-    if (!(e.ra >= 0 && e.ra < 24 && e.dec >= -90 && e.dec <= 90)) throw std::invalid_argument("no such position in the sky");
-    return turns(e.ra * 15) + "," + turns(e.dec);
-}
 
 } // namespace
 
@@ -81,14 +65,14 @@ Bytes HandControl::ask(const Bytes& command, std::size_t answer) {
     }
 }
 
-Bytes HandControl::passThrough(std::uint8_t device, std::uint8_t command, std::optional<std::uint8_t> data, std::uint8_t answer) {
+Bytes HandControl::passThrough(const Bytes& command, std::size_t answer) {
     stream_->discardInput();
     waiting_.clear();
-    stream_->write({'P', static_cast<std::uint8_t>(data ? 2 : 1), device, command, data.value_or(0), 0, 0, answer});
+    stream_->write(command);
     bool failed = false;
     Bytes b;
     try {
-        b = read(answer + 1u);
+        b = read(answer + 1);
         failed = b.back() != '#'; // one byte more than expected means that the device did not answer
         if (failed && read(1)[0] != '#') throw LinkError("the hand control gave an answer that makes no sense");
     } catch (const LinkError& e) {
@@ -96,25 +80,21 @@ Bytes HandControl::passThrough(std::uint8_t device, std::uint8_t command, std::o
         synchronise();
         throw LinkError(why);
     }
-    if (failed) throw NoDevice("the mount's motor control did not answer");
+    if (failed) throw NoDevice("the mount's motor did not answer the hand control");
     b.pop_back();
     return b;
 }
 
-std::pair<double, double> HandControl::angles(char command) {
-    for (int i = 0;; ++i) {
-        const auto b = ask({static_cast<std::uint8_t>(command)}, 17);
-        unsigned v[2] = {};
-        bool good = b[8] == ',';
-        for (std::size_t n = 0; n < 17 && good; ++n) {
-            if (n == 8) continue;
-            const int c = b[n];
-            const int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
-            good = digit >= 0;
-            v[n > 8] = v[n > 8] << 4 | static_cast<unsigned>(digit & 15);
-        }
-        if (good) return {v[0] / 4294967296.0 * 360, wrapSigned(v[1] / 4294967296.0 * 360, 360)};
-        if (i == 1) throw LinkError("the hand control gave a position that makes no sense");
+Bytes HandControl::send(Device target, Command command, const Bytes& data, std::size_t reply) {
+    if (data.size() > 3) throw std::invalid_argument("the hand control passes on 3 bytes at most");
+    Bytes c{'P', static_cast<std::uint8_t>(data.size() + 1), static_cast<std::uint8_t>(target), static_cast<std::uint8_t>(command)};
+    c.insert(c.end(), data.begin(), data.end());
+    c.resize(7);
+    c.push_back(static_cast<std::uint8_t>(reply));
+    try {
+        return passThrough(c, reply);
+    } catch (const LinkError&) {
+        return passThrough(c, reply);
     }
 }
 
@@ -123,68 +103,5 @@ Version HandControl::version() {
     return {b[0], b[1]};
 }
 int HandControl::model() { return ask({'m'}, 1)[0]; }
-Version HandControl::motorVersion(Axis a) {
-    const auto b = passThrough(static_cast<std::uint8_t>(a), 254, std::nullopt, 2);
-    return {b[0], b[1]};
-}
-bool HandControl::aligned() { return ask({'J'}, 1)[0] == 1; }
-bool HandControl::goingTo() {
-    const auto c = ask({'L'}, 1)[0];
-    if (c != '0' && c != '1') throw LinkError("the hand control gave an answer that makes no sense");
-    return c == '1';
-}
-Tracking HandControl::tracking() {
-    const auto c = ask({'t'}, 1)[0];
-    if (c > 3) throw LinkError("the hand control reports an unknown way of tracking");
-    return static_cast<Tracking>(c);
-}
-Equatorial HandControl::position() {
-    const auto [ra, dec] = angles('e');
-    return {ra / 15, dec};
-}
-Horizontal HandControl::direction() {
-    const auto [az, alt] = angles('z');
-    return {az, alt};
-}
-Site HandControl::site() {
-    const auto b = ask({'w'}, 8);
-    const double lat = b[0] + b[1] / 60.0 + b[2] / 3600.0, lon = b[4] + b[5] / 60.0 + b[6] / 3600.0;
-    if (lat > 90 || lon > 180) throw LinkError("the hand control's location makes no sense");
-    return {b[3] ? -lat : lat, b[7] ? -lon : lon};
-}
-std::chrono::sys_seconds HandControl::time() {
-    using namespace std::chrono;
-    const auto b = ask({'h'}, 8);
-    const year_month_day day{year(2000 + b[5]), month(b[3]), std::chrono::day(b[4])};
-    if (!day.ok() || b[0] > 23 || b[1] > 59 || b[2] > 59) throw LinkError("the hand control's clock makes no sense");
-    const int zone = b[6] > 127 ? b[6] - 256 : b[6];
-    return sys_days(day) + hours(b[0] - zone - (b[7] ? 1 : 0)) + minutes(b[1]) + seconds(b[2]);
-}
-
-void HandControl::setTracking(Tracking t) { exchange({'T', static_cast<std::uint8_t>(t)}, 0); }
-void HandControl::goTo(Equatorial e) { exchange(bytes("r" + pair(e)), 0); }
-void HandControl::sync(Equatorial e) { exchange(bytes("s" + pair(e)), 0); }
-void HandControl::cancelGoTo() { exchange({'M'}, 0); }
-void HandControl::move(Axis a, int speed) {
-    if (speed < -9 || speed > 9) throw std::invalid_argument("the speed must be -9 to 9");
-    passThrough(static_cast<std::uint8_t>(a), speed < 0 ? 37 : 36, static_cast<std::uint8_t>(std::abs(speed)), 0);
-}
-void HandControl::stop() {
-    std::string why;
-    const auto attempt = [&](auto&& f) {
-        for (int i = 0; i < 2; ++i) { // stopping twice does no harm
-            try {
-                f();
-                return;
-            } catch (const LinkError& e) {
-                if (i == 1) why = e.what();
-            }
-        }
-    };
-    attempt([&] { cancelGoTo(); });
-    attempt([&] { move(Axis::Azimuth, 0); });
-    attempt([&] { move(Axis::Altitude, 0); });
-    if (!why.empty()) throw LinkError("the stop was not confirmed: " + why);
-}
 
 } // namespace celestron

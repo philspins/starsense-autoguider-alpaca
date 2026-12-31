@@ -1,4 +1,5 @@
 #include "alpaca/telescope.hpp"
+#include "celestron/hand_control.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -11,31 +12,51 @@ using namespace celestron;
 namespace {
 
 constexpr std::uint16_t kUsbVendor = 0x067B, kUsbProduct = 0x23A3;
+constexpr double kArrived = 0.002; // degrees: a GoTo is done when the telescope is this close, 7 arcseconds
+constexpr Axis kAxes[] = {Axis::Azimuth, Axis::Altitude};
 
-std::string degrees(double d) {
+std::string degrees(double d, int digits = 0) {
     char s[32];
-    std::snprintf(s, sizeof s, "%.0f°", d);
+    std::snprintf(s, sizeof s, "%.*f°", digits, d);
     return s;
 }
 
-struct Counted {
-    explicit Counted(std::atomic<int>& c) : count(c) { ++count; }
-    ~Counted() { --count; }
-    std::atomic<int>& count;
-};
+double seconds(std::chrono::system_clock::duration d) { return std::chrono::duration<double>(d).count(); }
 
 } // namespace
 
 std::unique_ptr<ByteStream> openMountPort(const std::string& port) {
     if (!port.empty()) return openSerial(port, 9600);
     const auto ports = findUsbSerial(kUsbVendor, kUsbProduct); // a common chip, so other cables can have it too
-    if (ports.empty()) throw LinkError("no hand control was found: connect its USB cable, or give its port with --mount-port");
+    if (ports.empty()) throw LinkError("no hand control was found");
     if (ports.size() > 1) throw LinkError("more than one possible hand control was found: choose one with --mount-port");
     return openSerial(ports.front(), 9600);
 }
 
+std::unique_ptr<MotorLink> reachMotors(AuxPort& cable, const std::string& handControlPort) {
+    std::string why;
+    if (handControlPort.empty()) {
+        try {
+            auto link = cable.link(std::chrono::milliseconds(400), 3);
+            link->send(Device::Azimuth, Command::GetVersion, {}, 2);
+            return link;
+        } catch (const LinkError& e) {
+            why = std::string("through the focus motor's cable: ") + e.what() + "; ";
+        }
+    }
+    try {
+        auto hand = std::make_unique<HandControl>(openMountPort(handControlPort));
+        hand->synchronise();
+        hand->send(Device::Azimuth, Command::GetVersion, {}, 2);
+        return hand;
+    } catch (const LinkError& e) {
+        throw LinkError("the mount did not answer (" + why + "through a hand control's cable: " + e.what() + ")");
+    }
+}
+
 Telescope::Telescope(TelescopeOptions o) : options_(std::move(o)), limits_(options_.limits) {
     if (!limits_.sensible()) limits_ = {};
+    if (options_.site) setSite(*options_.site);
 }
 
 Telescope::~Telescope() {
@@ -46,8 +67,13 @@ Telescope::~Telescope() {
 void Telescope::requireConnected() const {
     if (!connected_) throw DeviceError(kNotConnected, lostWhy_.empty() ? "the mount is not connected" : "the mount was lost: " + lostWhy_);
 }
-void Telescope::requireStill() const {
+void Telescope::requireIdle(bool byAlignment) const {
+    if (byAlignment && alignStop_.stop_requested()) throw DeviceError(kInvalidOperation, "the alignment was stopped");
+    if (aligning_ && !byAlignment) throw DeviceError(kInvalidOperation, "the alignment is running: wait for it or stop it first");
     if (busy()) throw DeviceError(kInvalidOperation, "the mount is still moving: stop it first");
+}
+void Telescope::requireMotors() const {
+    if (!motors_) throw DeviceError(kDriverError, "the mount is not answering; trying to get it back");
 }
 void Telescope::note(const std::string& s) const {
     if (options_.log) options_.log("mount: " + s);
@@ -56,43 +82,51 @@ void Telescope::fail(const std::string& why) {
     error_ = notice_ = why;
     note(why);
 }
+void Telescope::hurry() {
+    hurry_ = true;
+    wake_.notify_all();
+}
 
-// ---- Talking to the mount (io lock held) ----
+void Telescope::take(Angles a, Time t) {
+    azimuth_ += wrapSigned(a.azimuth - angles_.azimuth, 360);
+    angles_ = a;
+    read_ = t;
+    position_ = alignment_.toSky(a, t);
+    direction_ = alignment_.toSky(a);
+}
+
+double Telescope::cablePlan(double azimuth) const {
+    const double near = azimuth_ + wrapSigned(azimuth - angles_.azimuth, 360);
+    return near > options_.cable ? near - 360 : near < -options_.cable ? near + 360 : near;
+}
+
+// ---- Talking to the motors (io lock held) ----
+
+void Telescope::stopMotors() {
+    std::string why;
+    for (const auto a : kAxes) try { // both, even if one fails
+        motors_->stop(a);
+    } catch (const LinkError& e) {
+        why = e.what();
+    }
+    if (!why.empty()) throw LinkError(why);
+}
 
 void Telescope::openLink() {
-    auto hand = std::make_unique<HandControl>(options_.open(), options_.replyTimeout);
-    hand->synchronise();
-    const auto version = hand->version();
-    if (version < Version{4, 10}) throw DeviceError(kInvalidOperation, "the hand control's firmware is too old: version 4.10 or later is needed");
-    if (const int m = hand->model(); m != 11 && m != 12)
-        throw DeviceError(kInvalidOperation, "only the NexStar SE is supported so far, and this is mount model " + std::to_string(m));
-    if (!hand->aligned()) throw DeviceError(kInvalidOperation, "the mount is not aligned. Align it on its hand control first, then connect");
-    const auto mode = hand->tracking();
-    if (mode == Tracking::EquatorialNorth || mode == Tracking::EquatorialSouth)
-        throw DeviceError(kInvalidOperation, "the mount is set up for a wedge. Set its tracking mode to Alt-Az on the hand control");
-    const auto site = hand->site();
-    const auto clock = std::chrono::duration_cast<std::chrono::seconds>(hand->time() - std::chrono::system_clock::now());
-    const auto position = hand->position();
-    const auto direction = hand->direction();
-    const bool going = hand->goingTo();
-    hand_ = std::move(hand);
-
+    motors_.reset(); // closes the cable first
+    auto motors = std::make_unique<Motors>(options_.open());
+    const auto v = motors->version(Axis::Azimuth);
+    motors->angles();
+    motors_ = std::move(motors);
     std::lock_guard lock(mutex_);
-    char v[32];
-    std::snprintf(v, sizeof v, "%d.%02d", version.major, version.minor);
-    firmware_ = v;
-    site_ = site;
-    clockError_ = clock;
-    mode_ = mode;
-    if (!busy()) tracking_ = mode != Tracking::Off;
-    if (connected_) turned_ += wrapSigned(direction.azimuth - direction_.azimuth, 360); // back after a short loss
-    position_ = position;
-    direction_ = direction;
-    goingSeen_ = going;
+    char s[32];
+    std::snprintf(s, sizeof s, "%d.%02d", v.major, v.minor);
+    firmware_ = s;
 }
 
 void Telescope::loseLink(const std::string& why) {
-    hand_.reset();
+    motors_.reset();
+    steered_.reset();
     std::lock_guard lock(mutex_);
     if (!lostSince_) {
         lostSince_ = Clock::now();
@@ -102,113 +136,154 @@ void Telescope::loseLink(const std::string& why) {
     if (speeds_[0] != 0 || speeds_[1] != 0) stopping_ = true; // it keeps turning by itself. A GoTo ends by itself.
 }
 
-// Brings the mount's tracking in line with what is wanted, after a move or a stop has disturbed it.
-void Telescope::applyTracking() {
-    bool on;
+// Begins the next part of a GoTo.
+void Telescope::launch(bool fast) {
+    double azimuth, altitude;
     {
         std::lock_guard lock(mutex_);
-        on = tracking_;
+        const auto to = alignment_.toMotors(goal_, options_.now());
+        legEnd_ = cablePlan(to.azimuth);
+        // The motor takes the shorter way round. If that is the wrong one, go there in parts.
+        if (const double way = legEnd_ - azimuth_; std::abs(way) > 150) legEnd_ = azimuth_ + std::copysign(120, way);
+        legLength_ = std::abs(legEnd_ - azimuth_);
+        altitudeEnd_ = altitude = to.altitude;
+        azimuth = angles_.azimuth + legEnd_ - azimuth_;
+        stage_ = fast ? Stage::Fast : Stage::Slow;
+        waiting_ = 0;
     }
-    const auto mode = on ? Tracking::AltAz : Tracking::Off;
-    hand_->setTracking(mode);
-    std::lock_guard lock(mutex_);
-    mode_ = mode;
+    motors_->goTo(Axis::Azimuth, azimuth, fast);
+    motors_->goTo(Axis::Altitude, altitude, fast);
+}
+
+// Sets both motors to the speed at which the place moves, plus a little to make up for being ahead or behind.
+bool Telescope::follow(Equatorial place) {
+    Angles now, soon, ahead;
+    Time t;
+    {
+        std::lock_guard lock(mutex_);
+        t = read_;
+        now = alignment_.toMotors(place, t);
+        soon = alignment_.toMotors(place, t + std::chrono::seconds(10));
+        ahead = {wrapSigned(now.azimuth - angles_.azimuth, 360), now.altitude - angles_.altitude};
+    }
+    const double pause = steered_ ? std::clamp(seconds(t - *steered_), 0.1, 10.0) : 1;
+    steered_ = t;
+    const auto speed = [&](double from, double to, double off) { return wrapSigned(to - from, 360) / 10 + std::clamp(off / (3 * pause), -0.5, 0.5); };
+    motors_->turn(Axis::Azimuth, speed(now.azimuth, soon.azimuth, ahead.azimuth));
+    motors_->turn(Axis::Altitude, speed(now.altitude, soon.altitude, ahead.altitude));
+    return std::hypot(ahead.azimuth * std::cos(now.altitude * 0.01745), ahead.altitude) < kArrived;
 }
 
 // In the east the sky rises, in the west it sets, wherever on Earth the mount is.
 bool Telescope::leavingLimits() const {
-    const bool rising = direction_.azimuth < 180;
-    return rising ? direction_.altitude > limits_.highest : direction_.altitude < limits_.lowest;
+    // Low down there is nothing to hit, and it all begins with a level tube, so tracking may go a little lower.
+    return direction_.azimuth < 180 ? direction_.altitude > limits_.highest : direction_.altitude < std::min(limits_.lowest, 0.0) - 3;
 }
 
 void Telescope::keepWithinLimits() {
-    const double altitude = direction_.altitude;
     if (stopping_) return;
+    const double altitude = direction_.altitude;
     if (speeds_[0] != 0 || speeds_[1] != 0) {
         const double soon = altitude + speeds_[1]; // where it is in a second: the next look and the stop take time
         if (speeds_[1] > 0 && soon > limits_.highest) fail("stopped at the highest allowed altitude, " + degrees(limits_.highest));
         else if (speeds_[1] < 0 && soon < limits_.lowest) fail("stopped at the lowest allowed altitude, " + degrees(limits_.lowest));
-        else if (std::abs(turned_) > options_.cable && turned_ * speeds_[0] > 0)
-            fail("stopped after turning " + degrees(std::abs(turned_)) + " in one direction, to protect the cables");
+        else if (std::abs(azimuth_) > options_.cable && azimuth_ * speeds_[0] > 0)
+            fail("stopped after turning " + degrees(std::abs(azimuth_)) + " in one direction, to protect the cables");
         else return;
-        stopping_ = hurry_ = true;
-    } else if (going_ && altitude > limits_.highest + 3) {
+    } else if (stage_ != Stage::None && altitude > limits_.highest + 3) {
         fail("stopped above the highest allowed altitude, " + degrees(limits_.highest));
-        stopping_ = hurry_ = true;
-    } else if (!busy() && tracking_ && leavingLimits()) {
-        fail("tracking was switched off at " + degrees(altitude) + ", outside the allowed altitudes");
+    } else if (stage_ != Stage::None && std::abs(legEnd_ - azimuth_) > legLength_ + 10) {
+        fail("the mount turned the wrong way round, so it was stopped to protect the cables");
+    } else if ((stage_ == Stage::Fast || stage_ == Stage::Slow) && Clock::now() - lastMoved_ > options_.stall) {
+        fail("the mount has stopped moving in the middle of a GoTo. Is something in its way?");
+    } else if (!busy() && tracking_ && (leavingLimits() || std::abs(azimuth_) > options_.cable + 60)) {
+        fail(leavingLimits() ? "tracking was switched off at " + degrees(altitude) + ", outside the allowed altitudes" : "tracking was switched off to protect the cables");
         error_.clear(); // no slew failed
         tracking_ = false;
-        stopping_ = hurry_ = true; // also switches the tracking off
-    }
+    } else return;
+    stopping_ = hurry_ = true;
 }
 
 void Telescope::poll() {
-    bool stopping, wasBusy;
-    int n;
+    bool stopping;
     {
         std::lock_guard lock(mutex_);
         stopping = stopping_;
-        wasBusy = busy();
-        n = polls_++;
     }
-    if (stopping) hand_->stop(); // again and again until it stands still
-    else if (urgent_) return;
-    if (n % 10 == 9 && !hand_->aligned()) throw DeviceError(kInvalidOperation, "the mount is no longer aligned");
-    const bool going = hand_->goingTo(); // first, so that the position is at least as new
-    if (!stopping && urgent_) return;
-    const auto position = hand_->position();
-    if (!stopping && urgent_) return;
-    const auto direction = hand_->direction();
-    std::optional<Tracking> mode;
-    if (!wasBusy && !going) mode = hand_->tracking(); // it can be changed on the hand control
+    if (stopping) stopMotors(); // again and again until it stands still
+    const auto a = motors_->angles();
+    const auto t = options_.now();
 
-    bool settle = false;
+    Stage stage;
+    bool tracking;
+    Equatorial place;
     {
         std::lock_guard lock(mutex_);
-        const auto before = direction_;
-        const double turn = wrapSigned(direction.azimuth - before.azimuth, 360), climb = direction.altitude - before.altitude;
-        const double shift = separation(position, position_);
-        turned_ += turn;
-        position_ = position;
-        direction_ = direction;
-        goingSeen_ = going;
-        if (mode) {
-            mode_ = *mode;
-            tracking_ = mode_ != Tracking::Off;
+        const double turn = wrapSigned(a.azimuth - angles_.azimuth, 360), climb = a.altitude - angles_.altitude;
+        if (std::hypot(wrapSigned(a.azimuth, 360), a.altitude) < 0.1 && std::hypot(turn, climb) > 2 + 6 * seconds(t - read_)) {
+            known_ = false;
+            throw DeviceError(kInvalidOperation, "the mount was switched off and on, so it has to be aligned again. Level the tube, point it north and connect");
         }
-        if (shift > 0.005) lastMoved_ = Clock::now();
+        take(a, t);
+        if (std::abs(turn) + std::abs(climb) > 0.005) lastMoved_ = Clock::now();
         if (stopping_ && !stopping) return; // asked for just now: the next round sees to it
-        if (stopping) {
-            // Tracking moves it by less than this between two looks, except close to the zenith.
-            settle = !going && std::abs(turn * std::cos(direction.altitude * 0.01745)) < 0.02 && std::abs(climb) < 0.02;
-        } else if (going_ && !going) {
-            // Not at once: a short GoTo may not have begun yet, and the last answer may be older than the command.
-            quiet_ = shift < 0.005 ? quiet_ + 1 : 0;
-            const double off = separation(position, goal_);
-            const bool there = off <= options_.arrived;
-            if (quiet_ >= (there ? 2 : 8)) {
-                if (!there) {
-                    char s[160];
-                    std::snprintf(s, sizeof s, "the GoTo ended %.1f degrees from its target. The hand control may have refused it: check its slew limits", off);
-                    fail(s);
-                }
-                settle = true;
-            }
-        } else if (going_ && Clock::now() - lastMoved_ > options_.stall) {
-            fail("the mount has stopped moving in the middle of a GoTo. Is something in its way?");
-            stopping_ = hurry_ = true;
-        } else {
-            quiet_ = 0;
+        if (stopping && std::abs(turn) < 0.02 && std::abs(climb) < 0.02) {
+            stopping_ = false;
+            stage_ = Stage::None;
+            speeds_[0] = speeds_[1] = 0;
+            hold_ = position_;
+            steered_.reset();
+            changed_.notify_all();
         }
-        if (!settle) keepWithinLimits();
+        keepWithinLimits();
+        if (stopping_ || speeds_[0] != 0 || speeds_[1] != 0) return;
+        stage = stage_;
+        tracking = tracking_;
+        place = stage == Stage::None ? hold_ : goal_;
     }
-    if (!settle) return;
-    applyTracking();
+
+    if (stage == Stage::None) {
+        if (tracking) follow(place);
+        return;
+    }
+    if (stage != Stage::Settling) {
+        if (!motors_->finished(Axis::Azimuth) || !motors_->finished(Axis::Altitude)) {
+            waiting_ = 0;
+            return;
+        }
+        bool there, last, far;
+        {
+            std::lock_guard lock(mutex_);
+            // Not at once: the angles may have been read just before it finished, or it may not have begun yet.
+            there = std::abs(legEnd_ - azimuth_) < 1 && std::abs(altitudeEnd_ - angles_.altitude) < 1;
+            if (!there && ++waiting_ >= 8) {
+                fail("the GoTo ended far from its target");
+                stopping_ = hurry_ = true;
+            }
+            const auto to = alignment_.toMotors(goal_, t);
+            const double azimuth = std::abs(cablePlan(to.azimuth) - azimuth_), altitude = std::abs(to.altitude - angles_.altitude);
+            last = azimuth < 0.03 && altitude < 0.03;
+            far = azimuth > 2; // another part of a long way
+        }
+        if (!there) return;
+        if (far) return launch(true);
+        if (!last && slowRounds_++ < 3) return launch(false);
+        std::lock_guard lock(mutex_);
+        stage_ = Stage::Settling;
+        settling_ = 0;
+        steered_.reset();
+    }
+    const bool exactly = follow(place);
     std::lock_guard lock(mutex_);
-    going_ = stopping_ = false;
-    speeds_[0] = speeds_[1] = 0;
-    changed_.notify_all();
+    if (stopping_) return;
+    if (exactly) {
+        stage_ = Stage::None;
+        hold_ = goal_;
+        changed_.notify_all();
+    } else if (++settling_ > 80) {
+        fail("the mount does not settle on its target");
+        stopping_ = hurry_ = true;
+    }
 }
 
 void Telescope::run(std::stop_token stop) {
@@ -222,7 +297,7 @@ void Telescope::run(std::stop_token stop) {
         if (stop.stop_requested()) return;
         std::lock_guard io(io_);
         try {
-            if (!hand_) openLink();
+            if (!motors_) openLink();
             poll();
             std::lock_guard lock(mutex_);
             if (lostSince_) note("it is back");
@@ -231,10 +306,12 @@ void Telescope::run(std::stop_token stop) {
         } catch (const std::exception& e) {
             loseLink(e.what());
             std::lock_guard lock(mutex_);
-            if (Clock::now() - *lostSince_ < options_.recovery) continue;
-            notice_ = "the mount was lost: " + lostWhy_ + (stopping_ ? ". IT MAY STILL BE TURNING" : "");
-            note("gave up" + std::string(stopping_ ? ". It may still be turning: use the hand control or switch it off" : ""));
-            connected_ = going_ = goingSeen_ = stopping_ = false;
+            if (known_ && Clock::now() - *lostSince_ < options_.recovery) continue;
+            const bool turning = known_ && (tracking_ || busy());
+            notice_ = "the mount was lost: " + lostWhy_ + (turning ? ". IT MAY STILL BE TURNING: switch it off" : "");
+            note(turning ? "gave up. It may still be turning: switch it off" : "gave up");
+            connected_ = stopping_ = tracking_ = false;
+            stage_ = Stage::None;
             speeds_[0] = speeds_[1] = 0;
             changed_.notify_all();
             return;
@@ -249,38 +326,50 @@ void Telescope::connect() {
     {
         std::lock_guard lock(mutex_);
         if (connected_) return;
+        if (!site_) throw DeviceError(kInvalidOperation, "enter your location on the mount's setup page first");
     }
     if (worker_.joinable()) worker_.join(); // it ended when the mount was lost
     std::lock_guard io(io_);
+    Angles a;
     try {
         openLink();
+        stopMotors(); // an earlier program may have left it tracking
+        a = motors_->angles();
     } catch (const LinkError& e) {
-        hand_.reset();
+        motors_.reset();
         throw DeviceError(kDriverError, e.what());
     }
     std::lock_guard lock(mutex_);
+    if (!known_ || std::hypot(wrapSigned(a.azimuth - angles_.azimuth, 360), a.altitude - angles_.altitude) > 1) {
+        if (alignment_.places() > 0) note("the mount has moved or was switched off since the last connection, so the alignment starts over");
+        alignment_.startOver(a);
+        alignStatus_.clear();
+        angles_ = a;
+        azimuth_ = 0;
+        known_ = true;
+    }
+    take(a, options_.now());
     connected_ = true;
-    going_ = stopping_ = hurry_ = false;
+    stopping_ = hurry_ = tracking_ = false;
+    stage_ = Stage::None;
     speeds_[0] = speeds_[1] = 0;
-    tracking_ = mode_ != Tracking::Off;
-    turned_ = 0;
-    polls_ = quiet_ = 0;
     error_.clear();
     notice_.clear();
     lostWhy_.clear();
     lostSince_.reset();
     targetRa_.reset();
     targetDec_.reset();
-    if (std::abs(clockError_.count()) > 60) note("the hand control's clock is " + std::to_string(clockError_.count()) + " s from this computer's");
     worker_ = std::jthread([this](std::stop_token s) { run(s); });
 }
 
 void Telescope::disconnect() {
     std::lock_guard control(control_);
+    stopAlignment();
     bool stopFirst;
     {
         std::lock_guard lock(mutex_);
-        stopFirst = connected_ && (going_ || stopping_ || speeds_[0] != 0 || speeds_[1] != 0);
+        stopFirst = connected_;
+        tracking_ = false;
     }
     if (stopFirst) {
         try {
@@ -291,11 +380,13 @@ void Telescope::disconnect() {
         std::unique_lock lock(mutex_);
         if (!changed_.wait_for(lock, options_.stopWait, [&] { return !stopping_; })) note("disconnecting without a confirmed stop: check the mount");
     }
+    aligner_ = {};
     worker_ = {};
     std::lock_guard io(io_);
-    hand_.reset();
+    motors_.reset();
     std::lock_guard lock(mutex_);
-    connected_ = going_ = goingSeen_ = stopping_ = false;
+    connected_ = stopping_ = false;
+    stage_ = Stage::None;
     speeds_[0] = speeds_[1] = 0;
     error_.clear();
     lostWhy_.clear();
@@ -322,26 +413,22 @@ Horizontal Telescope::direction() const {
     requireConnected();
     return direction_;
 }
-Site Telescope::site() const {
-    std::lock_guard lock(mutex_);
-    requireConnected();
-    return site_;
-}
 std::chrono::system_clock::time_point Telescope::time() const {
     std::lock_guard lock(mutex_);
     requireConnected();
-    return std::chrono::system_clock::now() + clockError_;
+    return options_.now();
 }
 double Telescope::siderealTime() const {
     std::lock_guard lock(mutex_);
     requireConnected();
-    return siderealHours(std::chrono::system_clock::now() + clockError_, site_.longitude);
+    return siderealHours(options_.now(), site_->longitude);
 }
 bool Telescope::slewing() const {
     std::lock_guard lock(mutex_);
     requireConnected();
-    if (!busy() && !error_.empty()) throw DeviceError(kDriverError, error_);
-    return busy();
+    if (busy() || aligning_) return true;
+    if (!error_.empty()) throw DeviceError(kDriverError, error_);
+    return false;
 }
 bool Telescope::tracking() const {
     std::lock_guard lock(mutex_);
@@ -351,7 +438,7 @@ bool Telescope::tracking() const {
 double Telescope::turned() const {
     std::lock_guard lock(mutex_);
     requireConnected();
-    return turned_;
+    return azimuth_;
 }
 std::string Telescope::firmware() const {
     std::lock_guard lock(mutex_);
@@ -362,6 +449,22 @@ std::string Telescope::notice() const {
     std::lock_guard lock(mutex_);
     return notice_;
 }
+
+// ---- Settings ----
+
+std::optional<Site> Telescope::site() const {
+    std::lock_guard lock(mutex_);
+    return site_;
+}
+void Telescope::setSite(Site s) {
+    if (!(std::abs(s.latitude) <= 90 && std::abs(s.longitude) <= 180)) throw DeviceError(kInvalidValue, "the latitude must be -90 to 90 and the longitude -180 to 180 degrees");
+    std::lock_guard lock(mutex_);
+    if (connected_) requireIdle(false);
+    site_ = s;
+    alignment_.setSite(s);
+    if (connected_) take(angles_, read_);
+    hold_ = position_;
+}
 Limits Telescope::limits() const {
     std::lock_guard lock(mutex_);
     return limits_;
@@ -371,8 +474,6 @@ void Telescope::setLimits(Limits l) {
     std::lock_guard lock(mutex_);
     limits_ = l;
 }
-
-// ---- Targets ----
 
 void Telescope::setTargetRa(double v) {
     std::lock_guard lock(mutex_);
@@ -403,105 +504,114 @@ Equatorial Telescope::target() const { return {targetRa(), targetDec()}; }
 // ---- Moving ----
 
 void Telescope::checkTarget(Equatorial e) const {
-    const auto to = toHorizontal(e, siderealHours(std::chrono::system_clock::now() + clockError_, site_.longitude), site_.latitude);
-    if (to.altitude > limits_.highest)
-        throw DeviceError(kInvalidOperation, "the target is at " + degrees(to.altitude) + ", above the highest allowed altitude of " + degrees(limits_.highest) + " (see the setup page)");
-    if (to.altitude < limits_.lowest)
-        throw DeviceError(kInvalidOperation, "the target is at " + degrees(to.altitude) + ", below the lowest allowed altitude of " + degrees(limits_.lowest) + " (see the setup page)");
-    if (std::abs(turned_) > options_.cable) // the hand control chooses the direction, so it could wind up further
-        throw DeviceError(kInvalidOperation, "the mount has turned " + degrees(std::abs(turned_)) + (turned_ > 0 ? " clockwise" : " anticlockwise") +
-                                                 " since connecting. Turn it back with the arrow buttons first, to protect the cables");
+    const auto to = toHorizontal(e, siderealHours(options_.now(), site_->longitude), site_->latitude);
+    const bool high = to.altitude > limits_.highest;
+    if (!high && to.altitude >= limits_.lowest) return;
+    throw DeviceError(kInvalidOperation, "the target is at an altitude of " + degrees(to.altitude) + (high ? ", above the highest allowed, " : ", below the lowest allowed, ") +
+                                             degrees(high ? limits_.highest : limits_.lowest) + " (see the setup page)");
 }
 
-void Telescope::goTo(Equatorial e) {
+void Telescope::goTo(Equatorial e) { goTo(e, false); }
+void Telescope::goTo(Equatorial e, bool byAlignment) {
     setTargetRa(e.ra);
     setTargetDec(e.dec);
-    const Counted urgent(urgent_);
     std::lock_guard io(io_);
     {
         std::lock_guard lock(mutex_);
         requireConnected();
-        if (!hand_) throw DeviceError(kDriverError, "the mount is not answering; trying to get it back");
-        requireStill();
+        requireMotors();
+        requireIdle(byAlignment);
         if (!tracking_) throw DeviceError(kInvalidOperation, "switch tracking on before a GoTo");
         checkTarget(e);
         error_.clear();
-        going_ = true; // before the command, so that nobody can see it as finished too early
+        stage_ = Stage::Fast; // before the command, so that nobody can see it as finished too early
         goal_ = e;
-        quiet_ = 0;
         lastMoved_ = Clock::now();
+        slowRounds_ = 0;
     }
     try {
-        hand_->goTo(e);
+        for (const auto a : kAxes) motors_->turn(a, 0); // tracking, or it would go on during the GoTo
+        const auto a = motors_->angles();
+        {
+            std::lock_guard lock(mutex_);
+            take(a, options_.now());
+        }
+        launch(true);
     } catch (const LinkError& x) {
         std::lock_guard lock(mutex_);
-        stopping_ = hurry_ = true; // it may have started all the same
-        wake_.notify_all();
+        stopping_ = true; // it may have started all the same
+        hurry();
         throw DeviceError(kDriverError, std::string("the mount did not confirm the GoTo, so it is being stopped: ") + x.what());
     }
     std::lock_guard lock(mutex_);
-    hurry_ = true;
-    wake_.notify_all();
+    hurry();
 }
 
 void Telescope::goToAndWait(Equatorial e) {
     goTo(e);
     std::unique_lock lock(mutex_);
-    if (!changed_.wait_for(lock, std::chrono::minutes(5), [&] { return !going_; })) throw DeviceError(kDriverError, "the GoTo is taking too long");
+    if (!changed_.wait_for(lock, std::chrono::minutes(5), [&] { return stage_ == Stage::None; })) throw DeviceError(kDriverError, "the GoTo is taking too long");
     requireConnected();
     if (!error_.empty()) throw DeviceError(kDriverError, error_);
-    if (separation(position_, e) > options_.arrived) throw DeviceError(kInvalidOperation, "the GoTo was stopped");
+    if (separation(position_, e) > 0.1) throw DeviceError(kInvalidOperation, "the GoTo was stopped");
 }
 
-void Telescope::sync(Equatorial e) {
+void Telescope::sync(Equatorial e) { sync(e, false); }
+void Telescope::sync(Equatorial e, bool byAlignment) {
     setTargetRa(e.ra);
     setTargetDec(e.dec);
-    const Counted urgent(urgent_);
     std::lock_guard io(io_);
     {
         std::lock_guard lock(mutex_);
         requireConnected();
-        if (!hand_) throw DeviceError(kDriverError, "the mount is not answering; trying to get it back");
-        requireStill();
+        requireMotors();
+        requireIdle(byAlignment);
         if (!tracking_) throw DeviceError(kInvalidOperation, "switch tracking on before a sync");
+        if (toHorizontal(e, siderealHours(options_.now(), site_->longitude), site_->latitude).altitude < 0)
+            throw DeviceError(kInvalidOperation, "that place is below the horizon. Check your location on the setup page and this computer's clock");
     }
+    Angles a;
     try {
-        try {
-            hand_->sync(e);
-        } catch (const LinkError&) {
-            hand_->sync(e); // the same sync twice does no harm
-        }
-        const auto position = hand_->position();
-        std::lock_guard lock(mutex_);
-        position_ = position;
+        a = motors_->angles();
     } catch (const LinkError& x) {
-        throw DeviceError(kDriverError, std::string("the mount did not confirm the sync: ") + x.what());
+        throw DeviceError(kDriverError, std::string("the mount did not say where it points: ") + x.what());
     }
+    std::lock_guard lock(mutex_);
+    const auto t = options_.now();
+    alignment_.add(a, e, t);
+    take(a, t);
+    hold_ = e; // it is there already, so nothing moves
 }
 
 void Telescope::setTracking(bool on) {
-    const Counted urgent(urgent_);
     std::lock_guard io(io_);
     {
         std::lock_guard lock(mutex_);
         requireConnected();
-        if (!hand_) throw DeviceError(kDriverError, "the mount is not answering; trying to get it back");
-        if (busy()) { // takes effect when it stands still
-            tracking_ = on;
-            return;
-        }
-        if (on && leavingLimits())
+        requireMotors();
+        if (aligning_) throw DeviceError(kInvalidOperation, "the alignment is running: wait for it or stop it first");
+        if (on && !busy() && leavingLimits())
             throw DeviceError(kInvalidOperation, "tracking would lead further outside the allowed altitudes, " + degrees(limits_.lowest) + " to " + degrees(limits_.highest) + " (see the setup page)");
+        if (on == tracking_) return;
+        tracking_ = on;
+        if (busy()) return; // takes effect when it stands still
+        if (!on) error_.clear();
     }
-    const auto mode = on ? Tracking::AltAz : Tracking::Off;
     try {
-        hand_->setTracking(mode);
+        if (!on) return stopMotors();
+        const auto a = motors_->angles();
+        std::lock_guard lock(mutex_);
+        take(a, options_.now());
+        hold_ = position_;
+        steered_.reset();
+        hurry();
     } catch (const LinkError& x) {
+        std::lock_guard lock(mutex_);
+        tracking_ = false;
+        stopping_ = true;
+        hurry();
         throw DeviceError(kDriverError, std::string("the mount did not confirm the change of tracking: ") + x.what());
     }
-    std::lock_guard lock(mutex_);
-    tracking_ = on;
-    mode_ = mode;
 }
 
 void Telescope::move(Axis axis, double rate) {
@@ -511,56 +621,54 @@ void Telescope::move(Axis axis, double rate) {
         if (std::abs(std::abs(rate) / kSpeeds[i] - 1) < 0.001) step = static_cast<int>(i) + 1;
     if (step == 0 && rate != 0) throw DeviceError(kInvalidValue, "this is not one of the speeds in AxisRates");
 
-    const Counted urgent(urgent_);
     if (rate != 0) { // the arrow may be pressed again before the last stop is confirmed
         std::unique_lock lock(mutex_);
         requireConnected();
         changed_.wait_for(lock, options_.stopWait, [&] { return !stopping_; });
     }
     std::lock_guard io(io_);
-    bool suspend = false;
+    bool pause = false;
     {
         std::lock_guard lock(mutex_);
         requireConnected();
-        error_.clear();
         if (rate == 0) {
-            if (speeds_[a] == 0) return;
+            if (speeds_[a] == 0) {
+                if (!busy()) error_.clear();
+                return;
+            }
+            error_.clear();
             speeds_[a] = 0;
-            if (speeds_[1 - a] == 0) stopping_ = true; // the background thread makes sure, then restores the tracking
+            if (speeds_[1 - a] == 0) stopping_ = true; // the background thread makes sure, then tracking goes on
         } else {
-            if (!hand_) throw DeviceError(kDriverError, "the mount is not answering; trying to get it back");
-            if (going_ || goingSeen_ || stopping_) requireStill();
-            if (a == 1 && rate > 0 && direction_.altitude + rate > limits_.highest)
-                throw DeviceError(kInvalidOperation, "the mount is at its highest allowed altitude, " + degrees(limits_.highest) + " (see the setup page)");
-            if (a == 1 && rate < 0 && direction_.altitude + rate < limits_.lowest)
-                throw DeviceError(kInvalidOperation, "the mount is at its lowest allowed altitude, " + degrees(limits_.lowest) + " (see the setup page)");
-            if (a == 0 && std::abs(turned_) > options_.cable && turned_ * rate > 0)
-                throw DeviceError(kInvalidOperation, "the mount has turned " + degrees(std::abs(turned_)) + " this way already. Turn it back first, to protect the cables");
-            suspend = !busy() && mode_ != Tracking::Off; // Celestron: switch tracking off before a move
+            requireMotors();
+            if (stage_ != Stage::None || stopping_ || aligning_) requireIdle(false);
+            if (a == 1 && (rate > 0 ? direction_.altitude + rate > limits_.highest : direction_.altitude + rate < limits_.lowest))
+                throw DeviceError(kInvalidOperation, std::string("the mount is at its ") + (rate > 0 ? "highest" : "lowest") + " allowed altitude, " +
+                                                         degrees(rate > 0 ? limits_.highest : limits_.lowest) + " (see the setup page)");
+            if (a == 0 && std::abs(azimuth_) > options_.cable && azimuth_ * rate > 0)
+                throw DeviceError(kInvalidOperation, "the mount has turned " + degrees(std::abs(azimuth_)) + " this way already. Turn it back first, to protect the cables");
+            error_.clear();
+            pause = !busy() && tracking_;
             speeds_[a] = rate;
         }
     }
     try {
-        if (!hand_) throw LinkError("the mount is not answering");
-        if (suspend) {
-            hand_->setTracking(Tracking::Off);
-            std::lock_guard lock(mutex_);
-            mode_ = Tracking::Off;
-        }
-        hand_->move(axis, rate < 0 ? -step : step);
+        if (!motors_) throw LinkError("the mount is not answering");
+        if (pause)
+            for (const auto x : kAxes) motors_->turn(x, 0);
+        motors_->move(axis, rate < 0 ? -step : step);
     } catch (const LinkError& x) {
         std::lock_guard lock(mutex_);
-        stopping_ = hurry_ = true;
-        wake_.notify_all();
+        stopping_ = true;
+        hurry();
         throw DeviceError(kDriverError, std::string("the mount did not confirm the ") + (rate == 0 ? "stop, still trying: " : "move, so it is being stopped: ") + x.what());
     }
     std::lock_guard lock(mutex_);
-    hurry_ = true;
-    wake_.notify_all();
+    hurry();
 }
 
 void Telescope::stop() {
-    const Counted urgent(urgent_);
+    stopAlignment();
     {
         std::lock_guard lock(mutex_);
         requireConnected();
@@ -571,16 +679,124 @@ void Telescope::stop() {
     {
         std::lock_guard io(io_);
         try {
-            if (!hand_) throw LinkError("the mount is not answering");
-            hand_->stop();
+            if (!motors_) throw LinkError("the mount is not answering");
+            stopMotors();
         } catch (const LinkError& e) {
             why = e.what();
         }
     }
     std::lock_guard lock(mutex_);
-    hurry_ = true;
-    wake_.notify_all();
+    hurry();
     if (!why.empty()) throw DeviceError(kDriverError, "the stop is not confirmed yet, still trying: " + why);
+}
+
+// ---- Aligning ----
+
+void Telescope::stopAlignment() {
+    std::stop_source source;
+    {
+        std::lock_guard lock(mutex_);
+        source = alignStop_;
+    }
+    source.request_stop();
+}
+
+bool Telescope::aligning() const {
+    std::lock_guard lock(mutex_);
+    return aligning_;
+}
+
+std::string Telescope::alignment() const {
+    std::lock_guard lock(mutex_);
+    if (aligning_ || alignment_.places() == 0) return alignStatus_.empty() ? "not aligned yet" : alignStatus_;
+    const auto n = alignment_.places();
+    return "aligned from " + std::to_string(n) + (n == 1 ? " place" : " places, which agree to " + degrees(alignment_.error(), 2)) + ". The mount leans by about " +
+           degrees(alignment_.tilt(), 1) + (alignStatus_.empty() ? "" : ". " + alignStatus_);
+}
+
+void Telescope::startOver() {
+    std::lock_guard lock(mutex_);
+    requireConnected();
+    requireIdle(false);
+    alignment_.startOver(angles_);
+    alignStatus_.clear();
+    take(angles_, read_); // what the mount has turned so far still counts for the cables
+    hold_ = position_;
+}
+
+void Telescope::align() {
+    if (!options_.solve) throw DeviceError(kNotImplemented, "there is nothing here to solve pictures with");
+    std::lock_guard control(control_);
+    {
+        std::lock_guard lock(mutex_);
+        requireConnected();
+        requireIdle(false);
+    }
+    setTracking(true);
+    aligner_ = {}; // an earlier one has ended
+    std::lock_guard lock(mutex_);
+    aligning_ = true;
+    error_.clear();
+    alignStatus_ = "starting";
+    alignStop_ = {};
+    aligner_ = std::jthread([this, token = alignStop_.get_token()] { runAlignment(token); });
+}
+
+void Telescope::runAlignment(std::stop_token stop) {
+    // Four places on one turn, which the cables allow, then spare ones on the way back. Azimuth and part of the way up.
+    constexpr std::pair<double, double> kPlaces[] = {{10, 0.7}, {90, 0.45}, {170, 0.8}, {250, 0.5}, {210, 0.65}, {130, 0.7}, {50, 0.5}, {330, 0.6}};
+    constexpr int kWanted = 4, kEnough = 3;
+    int solved = 0, tried = 0;
+    std::string result;
+    const auto say = [&](const std::string& s) {
+        std::lock_guard lock(mutex_);
+        alignStatus_ = "place " + std::to_string(tried) + ": " + s + " (" + std::to_string(solved) + " of " + std::to_string(kWanted) + " done)";
+    };
+    try {
+        for (const auto& [azimuth, up] : kPlaces) {
+            if (stop.stop_requested() || solved == kWanted) break;
+            ++tried;
+            say("turning");
+            Equatorial to;
+            {
+                std::lock_guard lock(mutex_);
+                requireConnected();
+                const double altitude = limits_.lowest + up * (limits_.highest - limits_.lowest);
+                to = toEquatorial({azimuth, altitude}, siderealHours(options_.now(), site_->longitude), site_->latitude);
+            }
+            goTo(to, true);
+            {
+                std::unique_lock lock(mutex_);
+                changed_.wait(lock, stop, [&] { return !busy(); });
+                if (stop.stop_requested()) break;
+                requireConnected();
+                if (!error_.empty()) throw DeviceError(kDriverError, error_);
+                wake_.wait_for(lock, stop, options_.settle, [] { return false; });
+            }
+            if (stop.stop_requested()) break;
+            say("taking and solving a picture");
+            const auto found = options_.solve();
+            if (stop.stop_requested()) break;
+            // The first place shows how the mount stands. After that, a picture that says something quite different is wrong.
+            if (!found || (solved > 0 && separation(*found, position()) > 10)) {
+                note("alignment: the picture at place " + std::to_string(tried) + " could not be solved");
+                continue;
+            }
+            sync(*found, true);
+            ++solved;
+        }
+        if (stop.stop_requested()) result = "The alignment was stopped";
+        else if (solved < kEnough) result = "Only " + std::to_string(solved) + " of " + std::to_string(tried) + " pictures could be solved. Is the sky clear and the camera in focus?";
+        else if (solved < kWanted) result = "Not all pictures could be solved";
+    } catch (const std::exception& e) {
+        result = stop.stop_requested() ? "The alignment was stopped" : std::string("The alignment ended early: ") + e.what();
+    }
+    std::lock_guard lock(mutex_);
+    aligning_ = false;
+    alignStatus_ = result;
+    if (!result.empty()) notice_ = result;
+    note(result.empty() ? "aligned" : result);
+    changed_.notify_all();
 }
 
 } // namespace alpaca

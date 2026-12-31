@@ -101,8 +101,8 @@ struct DeviceApi {
 // saveGain is called when the setup page changes the starting gain.
 DeviceApi cameraApi(Camera&, std::string uniqueId, std::function<void(int)> saveGain = {});
 DeviceApi focuserApi(Focuser&, std::string uniqueId);
-// saveLimits is called with the lowest and highest altitude when the setup page changes them.
-DeviceApi telescopeApi(Telescope&, std::string uniqueId, std::function<void(double, double)> saveLimits = {});
+// save is called when the location or the limits have changed.
+DeviceApi telescopeApi(Telescope&, std::string uniqueId, std::function<void()> save = {});
 
 // The methods every ASCOM device has, except devicestate. Works for any device class with these functions.
 template <class Device>

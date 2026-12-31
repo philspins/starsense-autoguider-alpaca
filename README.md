@@ -52,30 +52,40 @@ To try it without the hardware:
     build/Release/ssag-alpaca --simulate-focuser --port 11122 --settings build/simulated.json
 
 ## Mount (not yet tried on a real one)
-It also offers a "NexStar SE Mount" telescope, for a NexStar 6SE or 8SE without a wedge, over the hand control's
-USB cable. So far it has passed its tests and ConformU's conformance check with a simulated mount only.
+It also offers a "NexStar SE Mount" telescope, for a NexStar 6SE or 8SE without a wedge. It aligns from
+plate-solved pictures and turns the motors itself, so nothing has to be done on the hand control. So far it has
+passed its tests and ConformU's conformance check with a simulated mount only.
 
-This version still needs the mount to be aligned on its hand control. The next one will not: it will align from
-plate-solved pictures, see the [plan](docs/mount-and-focuser-plan.md).
+**Cable.** Plug the focus motor into the mount's AUX port and its USB cable into the computer: one cable then serves
+both. Celestron describes this for CPWI; on a 6SE it is still to be tried. The hand control's USB cable is the
+alternative. If both are there and you want that one, name its port with `--mount-port`. Close CPWI first.
 
-Align the mount on its hand control and close CPWI, then connect. It offers position, tracking, GoTo, sync, stop
-and arrow-button moves of up to 1° per second. Protections, some of which are on the setup page:
+**An evening with it**
+1. Once only: enter your location and the highest safe altitude on the mount's [setup page](http://127.0.0.1:11121/setup).
+2. Level the tripod and the tube, point the tube roughly north, switch the mount on and connect. Check that the cables hang free.
+3. In N.I.N.A., go to a target and centre it by plate solving, in about four parts of the sky. A button on the
+   setup page will do this by itself; for now it exists for the simulated mount only, because it still needs
+   something to solve the pictures.
+4. GoTo and tracking work, and every later sync adds to the alignment. It lasts until the mount is switched off or moved.
+
+It offers position, tracking, GoTo, sync, stop and arrow-button moves of up to 1° per second. Protections:
 
 - GoTos and moves stay between altitudes of 5° and 60°, and tracking is switched off when it leads beyond them.
   Set the highest altitude at which neither the camera nor the focus motor touches the mount.
-- After a full turn in one direction since connecting, turning further that way is refused, to protect the cables.
-  Only this program's own count is known: check the cables before connecting.
-- GoTos started on the hand control are not limited.
+- It turns at most 270° to either side of where it was first connected, to protect the cables, and unwinds
+  them by itself on the way to a target. Turning the mount by hand is not counted.
+- Disconnecting stops the mount, tracking included. If the USB cable comes loose, the motors keep their last speed
+  until it is back. After a minute it gives up: then switch the mount off.
 
 It cannot park, find home or guide, so the arrow buttons in N.I.N.A. Polaris, which use guide pulses, do nothing.
-Time and place are set on the hand control only. Polaris gives up on a GoTo after 60 seconds.
+Polaris gives up on a GoTo after 60 seconds.
 
-To try it without the hardware (add `--simulate-site LAT,LON` to put it at your own location):
+To try it without the hardware, with the button, run this and open <http://127.0.0.1:11122/setup>:
 
     build/Release/ssag-alpaca --simulate-mount --simulate-focuser --port 11122 --settings build/simulated.json
 
-`celestron-probe` reads what the focus motor and the mount's hand control report, without moving anything
-(`--simulate` to try it without them). The next steps are in [docs/mount-and-focuser-plan.md](docs/mount-and-focuser-plan.md).
+`celestron-probe` reads what the focus motor and the mount report, without moving anything (`--simulate` to try it
+without them). The next steps are in [docs/mount-and-focuser-plan.md](docs/mount-and-focuser-plan.md).
 
 ## Take frames without Alpaca
 With the SSAG connected as above:
@@ -88,5 +98,5 @@ Without the hardware, run `ssag-simulator` in another window and add `--host 127
 ## Libraries
 [IXWebSocket](https://github.com/machinezone/IXWebSocket) (BSD-3-Clause),
 [JSON for Modern C++](https://github.com/nlohmann/json) (MIT) and, for the tests,
-[doctest](https://github.com/doctest/doctest) (MIT). The focus motor's commands follow
-[INDI](https://github.com/indilib/indi)'s Celestron driver (LGPL 2.1 or later).
+[doctest](https://github.com/doctest/doctest) (MIT). The commands of the focus motor and
+the mount's motors follow [INDI](https://github.com/indilib/indi)'s Celestron drivers (LGPL 2.1 or later).

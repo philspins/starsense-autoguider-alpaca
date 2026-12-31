@@ -1,11 +1,12 @@
+#include "celestron/alignment.hpp"
 #include "celestron/hand_control.hpp"
+#include "sim/focus_motor.hpp"
 #include "sim/mount.hpp"
 
 #include <doctest/doctest.h>
 
-#include <algorithm>
+#include <atomic>
 #include <cmath>
-#include <deque>
 #include <functional>
 #include <thread>
 
@@ -23,36 +24,14 @@ bool eventually(const std::function<bool()>& f, std::chrono::milliseconds limit 
     return false;
 }
 
-const auto kNight = std::chrono::sys_days(std::chrono::year(2026) / 1 / 15) + 22h;
-
-Mount::Options at(double scale = 1) {
-    Mount::Options o;
-    o.time = kNight;
-    o.timeScale = scale;
-    return o;
-}
-
-struct Rig {
-    Mount mount;
-    HandControl hand;
-    explicit Rig(Mount::Options o = at(), std::chrono::milliseconds timeout = 100ms) : mount(o), hand(mount.open(), timeout) {}
-    // A place in the sky at this azimuth and altitude now.
-    Equatorial towards(double azimuth, double altitude) const { return toEquatorial({azimuth, altitude}, siderealHours(kNight, 0), 45); }
-};
-
-// Plays back prepared answers and records what was sent.
-struct Script : ByteStream {
-    std::deque<std::string> answers;
-    std::string* sent;
-    Script(std::deque<std::string> a, std::string* s) : answers(std::move(a)), sent(s) {}
-    void write(const Bytes& b) override { sent->append(b.begin(), b.end()); }
-    Bytes read(std::chrono::milliseconds) override {
-        if (answers.empty()) return {};
-        const auto s = answers.front();
-        answers.pop_front();
-        return {s.begin(), s.end()};
+// Records what was sent, and answers like a motor that agrees with everything.
+struct Script : MotorLink {
+    std::vector<std::pair<int, Bytes>>& sent;
+    explicit Script(std::vector<std::pair<int, Bytes>>& s) : sent(s) {}
+    Bytes send(Device d, Command c, const Bytes& data, std::size_t reply) override {
+        sent.push_back({static_cast<int>(d) << 8 | static_cast<int>(c), data});
+        return Bytes(reply, 0x40);
     }
-    void discardInput() override {}
 };
 
 } // namespace
@@ -84,201 +63,277 @@ TEST_CASE("directions convert back everywhere") {
 }
 }
 
-TEST_SUITE("mount-commands") {
+TEST_SUITE("mount-motors") {
 
-TEST_CASE("angles match the examples in Celestron's document") {
-    std::string sent;
-    HandControl h(std::make_unique<Script>(std::deque<std::string>{"34AB", "0500,12CE", "0500#", "12AB0500,40000500#"}, &sent), 20ms);
-    const auto e = h.position();
-    CHECK(e.dec == doctest::Approx(26.4441).epsilon(1e-4)); // 12CE
-    CHECK(e.ra * 15 == doctest::Approx(0x34AB05 / 16777216.0 * 360));
-    CHECK(h.direction().azimuth == doctest::Approx(26.252).epsilon(1e-4));
-    CHECK(sent == "ez");
-}
-
-TEST_CASE("commands are spelled as Celestron's document says") {
-    std::string sent;
-    HandControl h(std::make_unique<Script>(std::deque<std::string>(9, "#"), &sent), 20ms);
-    h.goTo({0x34AB05 / 16777216.0 * 24, 0x12CE05 / 16777216.0 * 360});
-    CHECK(sent == "r34AB0500,12CE0500");
+TEST_CASE("commands are spelled as the documents say") {
+    std::vector<std::pair<int, Bytes>> sent;
+    Motors m(std::make_unique<Script>(sent));
+    const auto last = [&](int code, const Bytes& data) { return sent.back().first == code && sent.back().second == data; };
+    CHECK(m.angles().azimuth == doctest::Approx(0x404040 / 16777216.0 * 360));
+    m.goTo(Axis::Azimuth, 90, true);
+    CHECK(last(0x1002, {0x40, 0, 0}));
+    m.goTo(Axis::Altitude, -45, false);
+    CHECK(last(0x1117, {0xE0, 0, 0}));
+    m.turn(Axis::Azimuth, 15.0 / 3600); // 15 arcseconds per second, times 1024
+    CHECK(last(0x1006, {0, 0x3C, 0}));
+    m.turn(Axis::Altitude, -15.0 / 3600);
+    CHECK(last(0x1107, {0, 0x3C, 0}));
+    m.move(Axis::Altitude, -7);
+    CHECK(last(0x1125, {7}));
     sent.clear();
-    h.sync({6, -45});
-    CHECK(sent == "s40000000,E0000000");
-    sent.clear();
-    h.setTracking(Tracking::AltAz);
-    CHECK(sent == std::string("T\1"));
-    sent.clear();
-    h.move(Axis::Altitude, -7);
-    CHECK(sent == std::string("P\2\x11\x25\7\0\0\0", 8));
-    CHECK_THROWS_AS(h.goTo({25, 0}), std::invalid_argument);
-    CHECK_THROWS_AS(h.goTo({1, std::nan("")}), std::invalid_argument);
-    CHECK_THROWS_AS(h.move(Axis::Azimuth, 10), std::invalid_argument);
+    m.stop(Axis::Azimuth);
+    REQUIRE(sent.size() == 2);
+    CHECK(sent[0] == std::pair<int, Bytes>{0x1006, {0, 0, 0}});
+    CHECK(sent[1] == std::pair<int, Bytes>{0x1024, {0}});
+    CHECK_THROWS_AS(m.move(Axis::Azimuth, 10), std::invalid_argument);
+    CHECK_THROWS_AS(m.turn(Axis::Azimuth, 5), std::invalid_argument);
+    CHECK_THROWS_AS(m.turn(Axis::Azimuth, std::nan("")), std::invalid_argument);
 }
 
-TEST_CASE("questions") {
-    auto o = at();
-    o.site = {-33.5, -118.25};
-    Rig rig(o);
-    rig.hand.synchronise();
-    CHECK(rig.hand.version() == Version{5, 31});
-    CHECK(rig.hand.version() > Version{4, 10});
-    CHECK(rig.hand.model() == 12);
-    CHECK(rig.hand.motorVersion(Axis::Altitude) == Version{5, 14});
-    CHECK(rig.hand.aligned());
-    CHECK(rig.hand.tracking() == Tracking::AltAz);
-    CHECK_FALSE(rig.hand.goingTo());
-    CHECK(rig.hand.site().latitude == doctest::Approx(-33.5));
-    CHECK(rig.hand.site().longitude == doctest::Approx(-118.25));
-    CHECK(std::chrono::abs(rig.hand.time() - kNight) <= 2s);
-    CHECK(separation(rig.hand.position(), rig.mount.position()) < 0.001);
-    CHECK(rig.hand.direction().altitude == doctest::Approx(40).epsilon(0.001));
-    CHECK(rig.mount.received().find_first_of("RrBbSsTPMWH") == rig.mount.received().find('P')); // nothing but questions
-}
-}
-
-TEST_SUITE("mount-moves") {
-
-TEST_CASE("a GoTo arrives and then follows the sky") {
-    Rig rig(at(40));
-    const auto to = rig.towards(120, 50);
-    rig.hand.goTo(to);
-    CHECK(rig.hand.goingTo());
-    CHECK(eventually([&] { return !rig.hand.goingTo(); }));
-    CHECK(separation(rig.mount.position(), to) < 0.01);
-    CHECK(rig.mount.tracks());
-    const auto before = rig.mount.direction();
-    std::this_thread::sleep_for(500ms); // 20 s for the mount
-    CHECK(rig.mount.direction().azimuth > before.azimuth + 0.03);
-    CHECK(separation(rig.mount.position(), to) < 0.01);
-}
-
-TEST_CASE("without tracking it stays behind the sky") {
-    Rig rig(at(40));
-    rig.hand.setTracking(Tracking::Off);
-    const auto before = rig.mount.position();
-    std::this_thread::sleep_for(500ms);
-    CHECK(separation(rig.mount.position(), before) > 0.03);
-}
-
-TEST_CASE("a GoTo it will not do is answered like any other") {
-    auto o = at();
-    SUBCASE("too high") {
-        Rig rig(o);
-        rig.hand.goTo(rig.towards(90, 89));
-        CHECK_FALSE(rig.hand.goingTo());
-    }
-    SUBCASE("not aligned") {
-        o.aligned = false;
-        Rig rig(o);
-        CHECK_FALSE(rig.hand.aligned());
-        CHECK(rig.hand.direction().altitude == doctest::Approx(0));
-        rig.hand.goTo(rig.towards(90, 40));
-        CHECK_FALSE(rig.hand.goingTo());
-        CHECK_FALSE(rig.mount.turning());
+TEST_CASE("the motors obey over every cable") {
+    Mount mount({.timeScale = 20});
+    sim::FocusMotor focus(1'000, 41'000, 21'000, 4'000);
+    focus.plugInto(mount);
+    AuxPort direct([&] { return mount.open(); }), shared([&] { return focus.open(); });
+    for (int way = 0; way < 3; ++way) {
+        CAPTURE(way);
+        Motors m(way == 0 ? direct.link(100ms, 3) : way == 1 ? shared.link(100ms, 3) : std::make_unique<HandControl>(mount.openHandControl(), 100ms));
+        CHECK(m.version(Axis::Altitude) == Version{5, 14});
+        m.goTo(Axis::Azimuth, 350 - way, true); // the shorter way, backwards
+        m.goTo(Axis::Altitude, 30 + way, true);
+        CHECK(eventually([&] { return m.finished(Axis::Azimuth) && m.finished(Axis::Altitude); }));
+        CHECK(m.angles().azimuth == doctest::Approx(350 - way).epsilon(0.001));
+        CHECK(m.angles().altitude == doctest::Approx(30 + way).epsilon(0.001));
+        CHECK(mount.azimuthTurned() < 0);
+        m.turn(Axis::Azimuth, 1);
+        CHECK(mount.speed() == doctest::Approx(1).epsilon(0.001));
+        m.move(Axis::Altitude, 9);
+        CHECK(mount.speed() == 5);
+        m.stop(Axis::Azimuth);
+        m.stop(Axis::Altitude);
+        CHECK(mount.speed() == 0);
     }
 }
 
-TEST_CASE("a sync corrects a pointing error") {
-    auto o = at(40);
-    o.pointingError = {0.05, -0.4};
-    Rig rig(o);
-    const auto star = rig.towards(150, 45);
-    rig.hand.goTo(star);
-    CHECK(eventually([&] { return !rig.hand.goingTo(); }));
-    CHECK(separation(rig.mount.position(), star) > 0.4);
-    rig.hand.sync(rig.mount.position()); // as plate solving would find
-    rig.hand.goTo(star);
-    CHECK(eventually([&] { return !rig.hand.goingTo(); }));
-    CHECK(separation(rig.mount.position(), star) < 0.01);
+TEST_CASE("lost and damaged answers") {
+    Mount mount({});
+    AuxPort port([&] { return mount.open(); });
+    Motors direct(port.link(50ms, 3)), handControl(std::make_unique<HandControl>(mount.openHandControl(), 50ms));
+    for (auto* m : {&direct, &handControl})
+        for (const auto f : {Faults{.silent = 1}, Faults{.unanswered = 1}, Faults{.damaged = 1}}) {
+            mount.set(f);
+            m->goTo(Axis::Azimuth, 0, true);
+            CHECK(std::abs(m->angles().altitude) < 0.001);
+        }
+    mount.set({.motorsGone = true});
+    CHECK_THROWS_AS(direct.angles(), LinkError);
+    CHECK_THROWS_AS(handControl.angles(), NoDevice);
 }
 
-TEST_CASE("cancelling a GoTo does not stop the arrow buttons, stop() stops both") {
-    Rig rig;
-    rig.hand.goTo(rig.towards(10, 60));
-    CHECK(rig.mount.turning());
-    rig.hand.cancelGoTo();
-    CHECK_FALSE(rig.mount.turning());
-    rig.hand.move(Axis::Azimuth, 9);
-    rig.hand.cancelGoTo();
-    CHECK(rig.mount.turning());
-    rig.hand.move(Axis::Altitude, -5);
-    rig.hand.stop();
-    CHECK_FALSE(rig.mount.turning());
-}
-
-TEST_CASE("a move upsets the tracking until it is switched on again") {
-    Rig rig;
-    CHECK(rig.mount.tracks());
-    rig.hand.move(Axis::Altitude, 1);
-    rig.hand.move(Axis::Altitude, 0);
-    CHECK(rig.hand.tracking() == Tracking::AltAz); // as if nothing had happened
-    CHECK_FALSE(rig.mount.tracks());
-    rig.hand.setTracking(Tracking::AltAz);
-    CHECK(rig.mount.tracks());
-}
-
-TEST_CASE("cable turns are counted") {
-    Rig rig(at(100));
-    rig.hand.move(Axis::Azimuth, 9);
-    CHECK(eventually([&] { return rig.mount.azimuthTurned() > 400; }));
-    rig.hand.stop();
-    CHECK(rig.mount.direction().azimuth < 360);
-}
-}
-
-TEST_SUITE("mount-faults") {
-
-TEST_CASE("a lost or damaged answer to a question is asked for again") {
-    Rig rig;
-    for (const auto f : {Faults{.silent = 1}, Faults{.unanswered = 1}, Faults{.damaged = 1}}) {
-        rig.mount.set(f);
-        CHECK(separation(rig.hand.position(), rig.mount.position()) < 0.001);
-    }
-}
-
-TEST_CASE("a late answer is never taken for the answer to the next question") {
-    Rig rig;
-    rig.mount.set({.late = 1, .lateBy = 250ms}); // we stop waiting after 100 ms
+TEST_CASE("the hand control: a late answer is never taken for the answer to the next question") {
+    Mount mount({});
+    HandControl hand(mount.openHandControl(), 100ms);
+    mount.set({.late = 1, .lateBy = 250ms}); // we stop waiting after 100 ms
     int model = 0;
     try {
-        model = rig.hand.model();
+        model = hand.model();
     } catch (const LinkError&) {
     }
-    CHECK(rig.hand.aligned()); // the late 12 would read as "not aligned"
+    CHECK(hand.version() == Version{5, 31});
     CHECK(model == 12);
-    CHECK(rig.hand.version() == Version{5, 31});
+}
 }
 
-TEST_CASE("a command is not repeated by itself") {
-    Rig rig;
-    rig.mount.set({.unanswered = 1});
-    CHECK_THROWS_AS(rig.hand.goTo(rig.towards(90, 50)), LinkError);
-    CHECK(rig.mount.turning()); // so the caller has to look
-    CHECK(rig.hand.goingTo());
-    const auto r = rig.mount.received();
-    CHECK(std::count(r.begin(), r.end(), 'r') == 1);
+TEST_SUITE("mount-cable") {
+
+TEST_CASE("two devices share one cable without mixing up answers") {
+    Mount mount({});
+    sim::FocusMotor focus(1'000, 41'000, 21'000, 4'000);
+    focus.plugInto(mount);
+    int opened = 0;
+    AuxPort port([&] { ++opened; return focus.open(); });
+    std::atomic<int> wrong{0};
+    {
+        auto a = port.link(500ms, 3), b = port.link(500ms, 3);
+        std::jthread other([&] {
+            for (int i = 0; i < 2'000; ++i)
+                if (b->send(Device::Focuser, Command::GetPosition, {}, 3) != Bytes{0, 0x52, 0x08}) ++wrong;
+        });
+        for (int i = 0; i < 2'000; ++i)
+            if (a->send(Device::Azimuth, Command::GetPosition, {}, 3) != Bytes{0, 0, 0}) ++wrong;
+    }
+    CHECK(wrong == 0);
+    CHECK(opened == 1);
+    port.link(50ms, 1); // closed in between, so it opens again
+    CHECK(opened == 2);
 }
 
-TEST_CASE("a stop gets through a lost answer, and says so if it cannot") {
-    Rig rig;
-    rig.hand.move(Axis::Azimuth, 5);
-    rig.mount.set({.silent = 1});
-    rig.hand.stop();
-    CHECK_FALSE(rig.mount.turning());
-    rig.hand.goTo(rig.towards(10, 60));
-    rig.mount.set({.motorsGone = true});
-    CHECK_THROWS_AS(rig.hand.stop(), LinkError);
-    CHECK_FALSE(rig.mount.turning()); // the part that could be done was done
+TEST_CASE("a silent device does not hold up the other") {
+    Mount mount({});
+    sim::FocusMotor focus(1'000, 41'000, 21'000, 4'000);
+    focus.plugInto(mount);
+    focus.set({.silent = 1'000'000});
+    AuxPort port([&] { return focus.open(); });
+    auto a = port.link(500ms, 1), b = port.link(100ms, 20);
+    std::jthread other([&] { try { b->send(Device::Focuser, Command::GetPosition, {}, 3); } catch (const LinkError&) {} });
+    std::this_thread::sleep_for(20ms);
+    const auto began = Clock::now();
+    a->send(Device::Azimuth, Command::GetPosition, {}, 3);
+    CHECK(Clock::now() - began < 400ms); // the other one keeps trying for 2 s
 }
 
-TEST_CASE("motors that do not answer are told apart from a silent hand control") {
-    Rig rig;
-    rig.mount.set({.motorsGone = true});
-    CHECK_THROWS_AS(rig.hand.motorVersion(Axis::Azimuth), NoDevice);
-    CHECK(rig.hand.model() == 12);
-    rig.mount.set({.silent = 1'000});
-    CHECK_THROWS_WITH_AS(rig.hand.model(), doctest::Contains("did not answer"), LinkError);
-    rig.mount.set({.unplugged = true});
-    CHECK_THROWS_WITH_AS(rig.hand.model(), doctest::Contains("unplugged"), LinkError);
+TEST_CASE("after a loss, whoever asks first opens the cable for both") {
+    Mount mount({});
+    int opened = 0;
+    AuxPort port([&] { ++opened; return mount.open(); });
+    auto a = port.link(50ms, 2), b = port.link(50ms, 2);
+    mount.set({.unplugged = true});
+    CHECK_THROWS_WITH_AS(a->send(Device::Azimuth, Command::GetPosition, {}, 3), doctest::Contains("unplugged"), LinkError);
+    CHECK_THROWS_AS(b->send(Device::Azimuth, Command::GetPosition, {}, 3), LinkError);
+    CHECK_THROWS_AS(port.link(50ms, 2), LinkError);
+    mount.set({});
+    a.reset();
+    a = port.link(50ms, 2);
+    CHECK(b->send(Device::Azimuth, Command::GetPosition, {}, 3).size() == 3);
+    CHECK(opened == 3);
+}
+}
+
+TEST_SUITE("mount-alignment") {
+
+namespace {
+
+// The simulated mount says where the telescope really points for given motor angles.
+struct Truth {
+    Mount::Options o;
+    Site site{45, 0};
+    Alignment::Time time = std::chrono::sys_days(std::chrono::year(2026) / 1 / 15) + 22h;
+    Horizontal sky(Angles a) const {
+        auto p = o;
+        p.azimuthZero += a.azimuth; // a mount whose motors stand at 0 but which is turned that far
+        p.altitudeZero += a.altitude;
+        return Mount(p).direction();
+    }
+    Equatorial star(Angles a) const { return toEquatorial(sky(a), siderealHours(time, site.longitude), site.latitude); }
+    Alignment begin() const {
+        Alignment m;
+        m.setSite(site);
+        m.startOver({0, 0});
+        return m;
+    }
+    double worst(const Alignment& m) const {
+        double worst = 0;
+        for (double az = 5; az < 360; az += 25)
+            for (double alt : {5.0, 25.0, 40.0, 60.0}) {
+                worst = std::max(worst, separation(m.toSky({az, alt}, time), star({az, alt})));
+                const auto back = m.toMotors(m.toSky({az, alt}));
+                worst = std::max(worst, std::abs(wrapSigned(back.azimuth - az, 360)) + std::abs(back.altitude - alt));
+            }
+        return worst;
+    }
+};
+
+} // namespace
+
+TEST_CASE("each solved place makes it better") {
+    Truth t;
+    auto m = t.begin();
+    CHECK(m.places() == 0);
+    CHECK(t.worst(m) > 10); // it is turned by 12 degrees
+    m.add({30, 35}, t.star({30, 35}), t.time);
+    CHECK(separation(m.toSky({30, 35}, t.time), t.star({30, 35})) < 1e-6);
+    CHECK(t.worst(m) < 3);
+    m.add({140, 50}, t.star({140, 50}), t.time);
+    CHECK(t.worst(m) < 1);
+    m.add({250, 25}, t.star({250, 25}), t.time);
+    m.add({330, 55}, t.star({330, 55}), t.time);
+    CHECK(m.places() == 4);
+    CHECK(t.worst(m) < 0.02);
+    CHECK(m.error() < 0.01);
+    CHECK(m.tilt() == doctest::Approx(1).epsilon(0.05));
+}
+
+TEST_CASE("mounts standing in many ways, anywhere on Earth") {
+    int bad = 0;
+    for (int i = 0; i < 40; ++i) {
+        Truth t;
+        t.site = {-70.0 + i * 3.5, i * 9.0 - 180};
+        t.o = {.azimuthZero = i * 47.0, .altitudeZero = i % 9 - 4.0, .tiltNorth = i % 5 - 2.0, .tiltEast = i % 7 - 3.0, .sideways = i % 4 * 0.3 - 0.4};
+        auto m = t.begin();
+        for (const Angles a : {Angles{10, 45}, Angles{95, 30}, Angles{190, 55}, Angles{280, 20}}) m.add(a, t.star(a), t.time);
+        if (t.worst(m) > 0.1 || m.places() != 4) ++bad;
+    }
+    CHECK(bad == 0);
+}
+
+TEST_CASE("small errors in the solved places stay small") {
+    Truth t;
+    auto m = t.begin();
+    int i = 0;
+    for (const Angles a : {Angles{10, 45}, Angles{95, 30}, Angles{190, 55}, Angles{280, 20}, Angles{60, 50}, Angles{230, 40}}) {
+        auto e = t.star(a);
+        e.dec += ++i % 2 ? 0.02 : -0.02;
+        m.add(a, e, t.time);
+    }
+    CHECK(m.places() == 6);
+    CHECK(t.worst(m) < 0.1);
+}
+
+TEST_CASE("one wrong place among good ones is thrown out") {
+    Truth t;
+    auto m = t.begin();
+    m.add({95, 30}, {3, 20}, t.time); // nonsense
+    for (const Angles a : {Angles{10, 45}, Angles{190, 55}, Angles{280, 20}, Angles{60, 50}}) m.add(a, t.star(a), t.time);
+    CHECK(m.places() == 4);
+    CHECK(t.worst(m) < 0.05);
+}
+
+TEST_CASE("a wrong latest place is believed only until the next one") {
+    for (const double wrong : {3.0, 10.0, 60.0}) {
+        CAPTURE(wrong);
+        Truth t;
+        auto m = t.begin();
+        for (const Angles a : {Angles{10, 45}, Angles{95, 30}, Angles{190, 55}}) m.add(a, t.star(a), t.time);
+        auto e = t.star({280, 30});
+        e.dec += e.dec > 20 ? -wrong : wrong;
+        m.add({280, 30}, e, t.time);
+        CHECK(separation(m.toSky({280, 30}, t.time), e) < 1e-6);
+        m.add({60, 50}, t.star({60, 50}), t.time);
+        CHECK(m.places() == 4);
+        CHECK(t.worst(m) < 0.05);
+    }
+}
+
+TEST_CASE("right after a knock, the sky around the latest place is right") {
+    for (const double knock : {2.0, -5.0, 10.0, 90.0}) {
+        CAPTURE(knock);
+        Truth t;
+        auto m = t.begin();
+        for (const Angles a : {Angles{10, 45}, Angles{95, 30}, Angles{190, 55}, Angles{280, 20}}) m.add(a, t.star(a), t.time);
+        t.o.azimuthZero += knock;
+        m.add({100, 40}, t.star({100, 40}), t.time);
+        CHECK(separation(m.toSky({105, 42}, t.time), t.star({105, 42})) < 0.25);
+    }
+}
+
+TEST_CASE("after a knock the latest places win") {
+    Truth t;
+    auto m = t.begin();
+    for (const Angles a : {Angles{10, 45}, Angles{95, 30}, Angles{190, 55}, Angles{280, 20}}) m.add(a, t.star(a), t.time);
+    t.o.azimuthZero += 5;
+    m.add({100, 40}, t.star({100, 40}), t.time);
+    CHECK(separation(m.toSky({100, 40}, t.time), t.star({100, 40})) < 1e-6);
+    for (const Angles a : {Angles{200, 50}, Angles{300, 30}, Angles{20, 45}}) m.add(a, t.star(a), t.time);
+    CHECK(t.worst(m) < 0.05);
+}
+
+TEST_CASE("the same place twice counts once, and a corrected location is used for all places") {
+    Truth t;
+    auto m = t.begin();
+    m.setSite({44, 3});
+    for (const Angles a : {Angles{10, 45}, Angles{11, 45}, Angles{95, 30}, Angles{190, 55}, Angles{280, 20}}) m.add(a, t.star(a), t.time);
+    m.setSite(t.site);
+    CHECK(m.places() == 4);
+    CHECK(t.worst(m) < 0.02);
 }
 }

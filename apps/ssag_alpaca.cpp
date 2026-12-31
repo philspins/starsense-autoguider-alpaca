@@ -10,7 +10,6 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
-#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -39,9 +38,9 @@ const char* const kUsage =
     "  --ssag-port N   default 80 (the simulator uses 8054)\n"
     "  --focuser-port P  the focus motor's port, such as COM6 (default: found by itself)\n"
     "  --simulate-focuser  offer a simulated focus motor instead of the real one\n"
-    "  --mount-port P  the hand control's port (default: found by itself)\n"
-    "  --simulate-mount  offer a simulated, aligned NexStar 6SE instead of the real one\n"
-    "  --simulate-site LAT,LON  where the simulated mount stands (default 45,0)\n"
+    "  --mount-port P  reach the mount through the hand control on this port (default: through the focus\n"
+    "                  motor's cable, or else a hand control found by itself)\n"
+    "  --simulate-mount  offer a simulated NexStar 6SE, not aligned yet, instead of the real one\n"
     "  --settings F    settings file (default: in your user settings folder)\n";
 
 fs::path defaultSettingsFile() {
@@ -59,6 +58,7 @@ struct Settings {
     std::string uniqueId, focuserId, telescopeId; // programs use these to recognise the devices again
     int gain = 50;
     alpaca::Limits limits;
+    std::optional<celestron::Site> site;
 
     explicit Settings(fs::path f) : file(std::move(f)) {
         if (std::ifstream in(file); in) {
@@ -68,6 +68,7 @@ struct Settings {
             focuserId = j.value("focuserId", "");
             telescopeId = j.value("telescopeId", "");
             limits = {j.value("lowestAltitude", limits.lowest), j.value("highestAltitude", limits.highest)};
+            if (j.contains("latitude") && j.contains("longitude")) site = {j["latitude"].get<double>(), j["longitude"].get<double>()};
             gain = j.value("gain", gain);
         }
         bool changed = false;
@@ -85,8 +86,13 @@ struct Settings {
         part += ".new";
         {
             std::ofstream out(part);
-            out << nlohmann::json{{"uniqueId", uniqueId}, {"focuserId", focuserId}, {"telescopeId", telescopeId}, {"gain", gain},
-                                  {"lowestAltitude", limits.lowest}, {"highestAltitude", limits.highest}}.dump(2) << "\n";
+            nlohmann::json j{{"uniqueId", uniqueId}, {"focuserId", focuserId}, {"telescopeId", telescopeId}, {"gain", gain},
+                             {"lowestAltitude", limits.lowest}, {"highestAltitude", limits.highest}};
+            if (site) {
+                j["latitude"] = site->latitude;
+                j["longitude"] = site->longitude;
+            }
+            out << j.dump(2) << "\n";
             if (!out) throw std::runtime_error("cannot save settings to " + file.string());
         }
         fs::rename(part, file);
@@ -100,7 +106,6 @@ int main(int argc, char** argv) {
     alpaca::ServerOptions server;
     std::string focuserPort, mountPort;
     bool simulateFocuser = false, simulateMount = false;
-    celestron::sim::Mount::Options simulatedMount;
     fs::path settingsFile = defaultSettingsFile();
     bool lan = false, log = false;
     try {
@@ -124,11 +129,6 @@ int main(int argc, char** argv) {
             else if (a == "--simulate-focuser") simulateFocuser = true;
             else if (a == "--mount-port") mountPort = value();
             else if (a == "--simulate-mount") simulateMount = true;
-            else if (a == "--simulate-site") {
-                const std::string s = value();
-                auto& site = simulatedMount.site;
-                if (std::sscanf(s.c_str(), "%lf,%lf", &site.latitude, &site.longitude) != 2 || std::abs(site.latitude) > 90 || std::abs(site.longitude) > 180) throw std::invalid_argument(a);
-            }
             else if (a == "--settings") settingsFile = value();
             else throw std::invalid_argument(a);
         }
@@ -168,21 +168,33 @@ int main(int argc, char** argv) {
         celestron::sim::FocusMotor simulated(1'000, 41'000, 21'000, 4'000);
         alpaca::FocuserOptions motor;
         motor.log = say;
-        motor.open = [&] { return simulateFocuser ? simulated.open() : alpaca::openFocuserPort(focuserPort); };
+        const auto cable = std::make_shared<celestron::AuxPort>([&] { return simulateFocuser ? simulated.open() : alpaca::openFocuserPort(focuserPort); });
+        motor.cable = cable;
         alpaca::Focuser focuser(motor);
-        celestron::sim::Mount pretend(simulatedMount);
+        celestron::sim::Mount pretend({.site = settings.site.value_or(celestron::Site{45, 0})});
         alpaca::TelescopeOptions nexstar;
+        nexstar.site = settings.site;
         nexstar.limits = settings.limits;
         nexstar.log = say;
-        nexstar.open = [&] { return simulateMount ? pretend.open() : alpaca::openMountPort(mountPort); };
+        if (simulateMount) {
+            if (!nexstar.site) nexstar.site = {45, 0};
+            const auto wires = std::make_shared<celestron::AuxPort>([&] { return pretend.open(); });
+            nexstar.open = [wires] { return wires->link(std::chrono::milliseconds(400), 3); };
+            nexstar.solve = [&]() -> std::optional<celestron::Equatorial> {
+                std::this_thread::sleep_for(std::chrono::seconds(2)); // a picture and its solution
+                return pretend.position();
+            };
+        } else nexstar.open = [&, cable] { return alpaca::reachMotors(*cable, mountPort); };
         alpaca::Telescope telescope(nexstar);
-        const auto saveLimits = [&](double lowest, double highest) {
+        const auto saveMount = [&] {
             std::lock_guard lock(mutex);
-            settings.limits = {lowest, highest};
+            settings.limits = telescope.limits();
+            settings.site = telescope.site();
+            if (settings.site) pretend.setSite(*settings.site);
             settings.save();
         };
         alpaca::Server web({alpaca::cameraApi(device, settings.uniqueId, saveGain), alpaca::focuserApi(focuser, settings.focuserId),
-                            alpaca::telescopeApi(telescope, settings.telescopeId, saveLimits)}, server);
+                            alpaca::telescopeApi(telescope, settings.telescopeId, saveMount)}, server);
         web.start();
         std::cout << "StarSense Autoguider camera, " << (simulateFocuser ? "simulated " : "") << "focus motor and " << (simulateMount ? "simulated " : "") << "mount ready on port " << web.port() << (lan ? ", open to your network" : ", this computer only")
                   << ".\nSetup page: http://127.0.0.1:" << web.port() << "/setup\n";

@@ -1,4 +1,5 @@
 #include "sim/focus_motor.hpp"
+#include "sim/mount.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -102,16 +103,7 @@ void FocusMotor::step() const {
 void FocusMotor::receive(const Bytes& raw, Bytes& out) {
     std::lock_guard lock(mutex_);
     step();
-    if (raw[3] == static_cast<std::uint8_t>(Device::Azimuth) || raw[3] == static_cast<std::uint8_t>(Device::Altitude)) {
-        // The mount's motors, on the same wires. Only questions so far.
-        Bytes answer;
-        if (raw[4] == static_cast<std::uint8_t>(Command::GetVersion)) answer = {5, 14};
-        else if (raw[4] == static_cast<std::uint8_t>(Command::GetPosition)) answer = {0, 0, 0};
-        else return;
-        const auto reply = encode({raw[3], raw[2], raw[4], answer});
-        out.insert(out.end(), reply.begin(), reply.end());
-        return;
-    }
+    if (mount_ && raw[3] != static_cast<std::uint8_t>(Device::Focuser)) return mount_->receive(raw, out); // on the same wires
     if (raw[3] != static_cast<std::uint8_t>(Device::Focuser)) return;
     if (faults_.echo) out.insert(out.end(), raw.begin(), raw.end());
     if (faults_.silent > 0) {

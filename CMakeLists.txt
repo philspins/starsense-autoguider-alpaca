@@ -31,7 +31,7 @@ target_include_directories(ssag PUBLIC src)
 target_link_libraries(ssag PUBLIC ixwebsocket nlohmann_json::nlohmann_json Threads::Threads)
 
 add_library(celestron STATIC src/celestron/serial.cpp src/celestron/packet.cpp src/celestron/sky.cpp
-  src/celestron/hand_control.cpp src/sim/focus_motor.cpp src/sim/mount.cpp)
+  src/celestron/hand_control.cpp src/celestron/motors.cpp src/celestron/alignment.cpp src/sim/focus_motor.cpp src/sim/mount.cpp)
 target_include_directories(celestron PUBLIC src)
 target_link_libraries(celestron PUBLIC Threads::Threads)
 if(WIN32)
@@ -77,8 +77,8 @@ if(BUILD_TESTING)
   foreach(suite mqtt fits client-basic client-connect client-gain client-settings client-timing client-faults
                 alpaca-image alpaca-api alpaca-exposure alpaca-link
                 focuser-packets focuser-moves focuser-faults focuser-api
-                mount-sky mount-commands mount-moves mount-faults
-                telescope-goto telescope-moves telescope-limits telescope-faults telescope-api)
+                mount-sky mount-motors mount-cable mount-alignment
+                telescope-align telescope-pictures telescope-sync telescope-goto telescope-tracking telescope-moves telescope-limits telescope-faults telescope-api)
     add_test(NAME ${suite} COMMAND ssag-tests --test-suite=${suite} --no-skipped-summary)
     set_tests_properties(${suite} PROPERTIES TIMEOUT 60
       FAIL_REGULAR_EXPRESSION "test cases: +0 ") # a misspelled suite runs nothing and would pass

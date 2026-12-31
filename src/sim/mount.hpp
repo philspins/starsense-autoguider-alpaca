@@ -1,12 +1,14 @@
-// A simulated NexStar 6SE with its hand control, at the level of the bytes on the USB cable.
-// What Celestron's document leaves open is a guess, on the cautious side, until it is measured:
-// how a move upsets tracking, and that a refused GoTo is answered like an accepted one.
+// A simulated NexStar 6SE whose tripod is neither level nor facing north, at the level of the bytes on its cables.
+// Left open by the documents, and guessed until measured: how fast a slow GoTo is, and what a steady speed does during
+// an arrow-button move (here: it waits, and carries on afterwards).
 #pragma once
 #include "celestron/hand_control.hpp"
+#include "celestron/sky.hpp"
 
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 namespace celestron::sim {
@@ -14,65 +16,68 @@ namespace celestron::sim {
 class Mount {
 public:
     struct Options {
-        bool aligned = true;
         Site site{45, 0};
-        std::chrono::system_clock::time_point time = std::chrono::system_clock::now(); // when it is switched on
-        double timeScale = 1;          // everything happens this many times faster
-        Horizontal direction{180, 40}; // where the tube points
-        Equatorial pointingError;      // hours and degrees: what the hand control believes, minus the truth
-        double goToSpeed = 5;          // degrees per second
-        double lowest = -5, highest = 85; // GoTos outside this altitude are ignored
-        Horizontal drift;              // error of the tracking, in degrees per second
+        double timeScale = 1;          // the sky and the motors are this many times faster
+        // How it stands, in degrees. The motors begin at 0, wherever the tube points.
+        double azimuthZero = 12, altitudeZero = 2, tiltNorth = -0.6, tiltEast = 0.8, sideways = 0.2;
+        double fast = 5, slow = 1;     // GoTo speeds in degrees per second
+        double off = 0.01;             // GoTos end this many degrees beyond their target
+        double slip = 0;               // steady speeds are wrong by this fraction
         Version motors{5, 14};
     };
     struct Faults {
         int silent = 0;     // ignore this many commands
         int unanswered = 0; // carry out this many commands without answering
-        int late = 0;       // answer this many commands late
-        std::chrono::milliseconds lateBy{0};
         int damaged = 0;    // damage this many answers
-        bool motorsGone = false; // the hand control answers, the motors do not
+        int late = 0;       // hand control only: answer this many commands late
+        std::chrono::milliseconds lateBy{0};
+        bool motorsGone = false; // the cable works, the motors do not answer
         bool stuck = false;
+        bool longWay = false;    // GoTos in azimuth turn the longer way round
         bool unplugged = false;
     };
 
     explicit Mount(Options);
 
-    std::unique_ptr<ByteStream> open(); // throws LinkError while unplugged
+    std::unique_ptr<ByteStream> open();            // straight to the motors. Throws LinkError while unplugged.
+    std::unique_ptr<ByteStream> openHandControl(); // the hand control's cable
+    void receive(const Bytes& packet, Bytes& out); // from any cable that carries the motors' packets
     void set(const Faults&);
-    void forgetAlignment(); // as after switching it off and on
+    void switchOffAndOn(); // the motors forget their angles
+    void knock(double azimuth); // somebody bumps into the tripod
+    void setSite(Site);
 
-    // The truth, whatever the hand control says.
+    // The truth, whatever any program believes.
+    std::chrono::system_clock::time_point time() const; // simulated
     Horizontal direction() const;
     Equatorial position() const;
-    double azimuthTurned() const; // degrees since it was switched on, all turns counted: how far the cables are wound
-    bool turning() const;         // by a GoTo or a move, not by tracking
-    bool tracks() const;          // really follows the sky
-    std::string received() const; // the first character of every command carried out
+    double azimuthTurned() const; // degrees since the beginning, all turns counted: how far the cables are wound
+    double speed() const;         // of the faster motor, in degrees per second
+    int count(Command) const;     // how often it was carried out, by either motor
 
 private:
-    class Stream;
-    Bytes answer(const Bytes& command); // lock held, as for the rest
-    Bytes passThrough(const Bytes& command);
+    class Cable;
+    class HandControlCable;
+    struct Motor {
+        double angle = 0, zero = 0; // degrees, all turns counted; the angle it reports as 0
+        double steady = 0, move = 0;
+        std::optional<double> target;
+        double goSpeed = 0;
+    };
+    std::optional<Bytes> carryOut(std::uint8_t device, std::uint8_t command, const Bytes& data); // lock held, as for the rest
     void step() const;
-    double sidereal() const;
-    Horizontal actual() const { return {wrap(azimuth_, 360), altitude_}; }
-    Equatorial believed() const;
+    Horizontal pointing() const;
 
     const Options options_;
-    bool aligned_;
     mutable std::mutex mutex_;
+    const std::chrono::system_clock::time_point begin_ = std::chrono::system_clock::now();
     mutable std::chrono::steady_clock::time_point last_ = std::chrono::steady_clock::now();
     mutable double elapsed_ = 0; // simulated seconds
-    mutable double azimuth_, altitude_;
-    const double startAzimuth_;
-    mutable bool goingTo_ = false;
-    mutable bool upset_ = false; // tracking is on, but a move has disturbed it
-    Equatorial goal_, offset_;
-    Tracking tracking_;
-    double speedAz_ = 0, speedAlt_ = 0; // degrees per second, from moves
+    mutable Motor motors_[2];
+    double knocked_ = 0;
+    Site site_;
     Faults faults_;
-    std::string received_;
+    int counts_[256] = {};
 };
 
 } // namespace celestron::sim

@@ -22,7 +22,7 @@ inline constexpr std::uint16_t kFocuserUsbVendor = 0x15A2, kFocuserUsbProduct = 
 std::unique_ptr<celestron::ByteStream> openFocuserPort(const std::string& port);
 
 struct FocuserOptions {
-    std::function<std::unique_ptr<celestron::ByteStream>()> open;
+    std::shared_ptr<celestron::AuxPort> cable; // may be shared with the mount
     std::chrono::milliseconds replyTimeout{1'000};
     int tries = 3;
     std::chrono::milliseconds movingPoll{200}, idlePoll{1'000};
@@ -73,7 +73,7 @@ private:
     const FocuserOptions options_;
     std::mutex control_; // serialises connect and disconnect
     std::mutex io_;      // one command at a time. Taken before mutex_.
-    std::unique_ptr<celestron::AuxLink> link_; // null while the motor is lost
+    std::unique_ptr<celestron::MotorLink> link_; // null while the motor is lost
 
     mutable std::mutex mutex_; // everything below
     std::condition_variable_any wake_, changed_;

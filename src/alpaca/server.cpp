@@ -171,7 +171,7 @@ void Server::start() {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
             // Where the telescope stands is nobody else's business, and logs get shared. Its direction gives it away as well.
             bool secret = false;
-            for (const char* s : {"/telescope/0/site", "/siderealtime", "/telescope/0/devicestate", "/azimuth", "/altitude"}) secret = secret || r->uri.find(s) != std::string::npos;
+            for (const char* s : {"/telescope/0/site", "/telescope/0/setup", "/siderealtime", "/telescope/0/devicestate", "/azimuth", "/altitude"}) secret = secret || r->uri.find(s) != std::string::npos;
             impl_->options.log(r->method + " " + r->uri + (r->body.empty() || secret ? "" : "  " + r->body.substr(0, 200)) + "  -> " + std::to_string(reply.status) + " " +
                                (secret ? "(hidden)" : reply.type.starts_with("application/json") || reply.status != 200 ? reply.body.substr(0, 200) : std::to_string(reply.body.size()) + " bytes") +
                                "  (" + std::to_string(ms) + " ms)");

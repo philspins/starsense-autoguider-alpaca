@@ -48,7 +48,8 @@ void Focuser::note(const std::string& s) const {
 // ---- Talking to the motor (io lock held) ----
 
 void Focuser::openLink() {
-    auto link = std::make_unique<celestron::AuxLink>(options_.open(), options_.replyTimeout, options_.tries);
+    link_.reset();
+    auto link = options_.cable->link(options_.replyTimeout, options_.tries);
     const auto version = link->send(Device::Focuser, Command::GetVersion, {}, 2);
     std::string firmware = std::to_string(version[0]) + "." + std::to_string(version[1]);
     if (version.size() >= 4) firmware += "." + std::to_string(number(version, 2, 2));

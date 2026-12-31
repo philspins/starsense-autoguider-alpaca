@@ -10,6 +10,8 @@
 
 namespace celestron::sim {
 
+class Mount;
+
 class FocusMotor {
 public:
     struct Faults {
@@ -26,6 +28,7 @@ public:
     };
 
     FocusMotor(std::uint32_t low, std::uint32_t high, std::uint32_t position, double stepsPerSecond);
+    void plugInto(Mount& m) { mount_ = &m; } // the mount's motors can then be reached through this motor's cable. Do this first.
 
     std::unique_ptr<ByteStream> open(); // throws LinkError while unplugged
     void set(const Faults&);
@@ -49,6 +52,7 @@ private:
     double speed_;
     Faults faults_;
     int counts_[256] = {};
+    Mount* mount_ = nullptr;
 };
 
 } // namespace celestron::sim
