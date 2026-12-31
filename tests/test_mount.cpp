@@ -99,8 +99,8 @@ TEST_CASE("the motors obey over every cable") {
         CAPTURE(way);
         Motors m(way == 0 ? direct.link(100ms, 3) : way == 1 ? shared.link(100ms, 3) : std::make_unique<HandControl>(mount.openHandControl(), 100ms));
         CHECK(m.version(Axis::Altitude) == Version{5, 14});
-        m.goTo(Axis::Azimuth, 350 - way, true); // the shorter way, backwards
-        m.goTo(Axis::Altitude, 30 + way, true);
+        m.goTo(Axis::Azimuth, 350 - way, false); // the shorter way, backwards
+        m.goTo(Axis::Altitude, 30 + way, false);
         CHECK(eventually([&] { return m.finished(Axis::Azimuth) && m.finished(Axis::Altitude); }));
         CHECK(m.angles().azimuth == doctest::Approx(350 - way).epsilon(0.001));
         CHECK(m.angles().altitude == doctest::Approx(30 + way).epsilon(0.001));
@@ -113,6 +113,35 @@ TEST_CASE("the motors obey over every cable") {
         m.stop(Axis::Altitude);
         CHECK(mount.speed() == 0);
     }
+}
+
+TEST_CASE("fast GoTos end as they did on a real 6SE") {
+    Mount mount({.timeScale = 5});
+    AuxPort port([&] { return mount.open(); });
+    Motors m(port.link(100ms, 3));
+    double from = 0;
+    for (const auto& [goal, furthest] : {std::pair{20.0, 0.6}, {0.0, 3.9}}) { // measured: 0.59 and 3.56 to 3.89
+        CAPTURE(goal);
+        const double sign = goal > from ? 1 : -1;
+        m.goTo(Axis::Altitude, goal, true);
+        double most = 0, atFinish = 1e9;
+        for (const auto end = std::chrono::steady_clock::now() + 2'500ms; std::chrono::steady_clock::now() < end; std::this_thread::sleep_for(1ms)) {
+            const double a = m.angles().altitude;
+            most = std::max(most, (a - goal) * sign);
+            if (atFinish > 1e8 && m.finished(Axis::Altitude)) atFinish = a;
+        }
+        const double rest = m.angles().altitude;
+        CHECK(most == doctest::Approx(furthest).epsilon(0.05));
+        CHECK(std::abs(rest - goal) == doctest::Approx(0.6).epsilon(0.05));
+        CHECK(std::abs(rest - atFinish) > 0.3); // it says so too early
+        from = rest;
+    }
+    m.goTo(Axis::Altitude, 60, true);
+    CHECK(eventually([&] { return m.angles().altitude > 20; }));
+    const double before = m.angles().altitude;
+    m.stop(Axis::Altitude);
+    std::this_thread::sleep_for(400ms);
+    CHECK(m.angles().altitude - before == doctest::Approx(2.1).epsilon(0.15));
 }
 
 TEST_CASE("lost and damaged answers") {

@@ -358,6 +358,51 @@ TEST_CASE("switching tracking") {
 }
 }
 
+TEST_SUITE("telescope-brakes") {
+
+TEST_CASE("a GoTo never swings past its target, although the motors' own fast GoTos do") {
+    Rig rig([](auto& m, auto&) { m.tiltNorth = m.tiltEast = m.sideways = m.altitudeZero = m.azimuthZero = 0; });
+    auto& t = *rig.telescope;
+    t.connect();
+    t.setTracking(true);
+    for (const auto& [az, alt] : {std::pair{40.0, 59.5}, {100.0, 10.0}, {60.0, 59.5}, {68.0, 30.0}, {74.0, 59.5}, {75.0, 52.0}, {30.0, 59.5}}) {
+        CAPTURE(az);
+        const auto goal = rig.towards(az, alt);
+        const auto from = rig.mount.direction();
+        t.goTo(goal);
+        double over = -100, past = -100;
+        CHECK(eventually([&] {
+            const auto d = rig.mount.direction();
+            over = std::max(over, (d.altitude - alt) * (alt > from.altitude ? 1 : -1));
+            past = std::max(past, celestron::wrapSigned(d.azimuth - az, 360) * (celestron::wrapSigned(az - from.azimuth, 360) > 0 ? 1 : -1));
+            return !t.slewing();
+        }));
+        CHECK(over < 0.6); // the sky itself moves by up to 0.4 degrees meanwhile
+        CHECK(past < 0.8);
+        CHECK(rig.off(goal) < kExact);
+    }
+    CHECK(rig.mount.count(Command::GotoFast) > 5);
+}
+
+TEST_CASE("a stop is only confirmed when the mount has run out") {
+    for (int i = 0; i < 15; ++i) {
+        CAPTURE(i);
+        Rig rig([](auto& m, auto&) { m.timeScale = 2; });
+        auto& t = *rig.telescope;
+        t.connect();
+        t.setTracking(true);
+        t.goTo(rig.towards(140, 45));
+        CHECK(eventually([&] { return rig.mount.azimuthTurned() > 5 + i * 0.3; }));
+        t.stop();
+        CHECK(rig.still());
+        t.setTracking(false);
+        const double a = rig.mount.azimuthTurned();
+        std::this_thread::sleep_for(150ms);
+        CHECK(std::abs(rig.mount.azimuthTurned() - a) < 0.02);
+    }
+}
+}
+
 TEST_SUITE("telescope-tracking") {
 
 TEST_CASE("tracking stays exact for hours") {
@@ -405,7 +450,7 @@ TEST_CASE("the arrow buttons, at every speed and in every direction") {
                 const auto after = rig.mount.direction();
                 const double turned = celestron::wrapSigned(after.azimuth - before.azimuth, 360), climbed = after.altitude - before.altitude;
                 CHECK(sign * (axis == Axis::Azimuth ? turned : climbed) > speed * 5 * 0.09);
-                CHECK(sign * (axis == Axis::Azimuth ? turned : climbed) <= way + 0.0001);
+                CHECK(sign * (axis == Axis::Azimuth ? turned : climbed) <= way + speed * speed / 12 + 0.001); // and what it takes to brake
                 CHECK(std::abs(axis == Axis::Azimuth ? climbed : turned) < 0.0001);
             }
         }

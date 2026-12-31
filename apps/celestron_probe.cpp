@@ -74,30 +74,30 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    bool good = true;
     const auto section = [&](const char* name, auto&& f) {
         std::cout << name << "\n";
         try {
             f();
         } catch (const std::exception& e) {
             std::cout << "  " << e.what() << "\n";
-            good = false;
+            return false;
         }
+        return true;
     };
     sim::Mount mount({});
     sim::FocusMotor motor(1'000, 41'000, 21'000, 4'000);
     motor.plugInto(mount);
     const auto cable = std::make_shared<AuxPort>([&] { return simulate ? motor.open() : alpaca::openFocuserPort(focuserPort); });
-    section(simulate ? "Mount through the focus motor's cable (simulated)" : "Mount through the focus motor's cable", [&] {
+    const bool direct = section(simulate ? "Mount through the focus motor's cable (simulated)" : "Mount through the focus motor's cable", [&] {
         readMotors(cable->link(std::chrono::milliseconds(1'000), 3));
     });
-    section(simulate ? "Mount through the hand control (simulated)" : "Mount through the hand control (only needed if the above fails)", [&] {
+    const bool hand = section(simulate ? "Mount through the hand control (simulated)" : "Mount through the hand control (only needed if the above fails)", [&] {
         readHandControl(simulate ? mount.openHandControl() : alpaca::openMountPort(mountPort));
     });
-    section(simulate ? "Focus motor (simulated)" : "Focus motor", [&] {
+    const bool focuser = section(simulate ? "Focus motor (simulated)" : "Focus motor", [&] {
         alpaca::FocuserOptions o;
         o.cable = cable;
         readFocuser(std::move(o));
     });
-    return good ? 0 : 1;
+    return (direct || hand) && focuser ? 0 : 1; // one way to the mount is enough
 }

@@ -13,6 +13,9 @@ namespace {
 
 constexpr std::uint16_t kUsbVendor = 0x067B, kUsbProduct = 0x23A3;
 constexpr double kArrived = 0.002; // degrees: a GoTo is done when the telescope is this close, 7 arcseconds
+// A fast GoTo of the motor ends roughly, and may first run 3.9 degrees too far (measured on a 6SE). So it is only used
+// for longer ways, and aimed this many degrees short.
+constexpr double kShort = 5, kSlowly = 8;
 constexpr Axis kAxes[] = {Axis::Azimuth, Axis::Altitude};
 
 std::string degrees(double d, int digits = 0) {
@@ -137,22 +140,29 @@ void Telescope::loseLink(const std::string& why) {
 }
 
 // Begins the next part of a GoTo.
-void Telescope::launch(bool fast) {
+void Telescope::launch() {
     double azimuth, altitude;
+    bool azimuthFast, altitudeFast;
+    const auto aim = [](double way, bool& fast) { // how far to go now
+        fast = std::abs(way) > kSlowly;
+        return fast ? way - std::copysign(kShort, way) : way;
+    };
     {
         std::lock_guard lock(mutex_);
         const auto to = alignment_.toMotors(goal_, options_.now());
-        legEnd_ = cablePlan(to.azimuth);
+        double way = cablePlan(to.azimuth) - azimuth_;
         // The motor takes the shorter way round. If that is the wrong one, go there in parts.
-        if (const double way = legEnd_ - azimuth_; std::abs(way) > 150) legEnd_ = azimuth_ + std::copysign(120, way);
-        legLength_ = std::abs(legEnd_ - azimuth_);
-        altitudeEnd_ = altitude = to.altitude;
-        azimuth = angles_.azimuth + legEnd_ - azimuth_;
-        stage_ = fast ? Stage::Fast : Stage::Slow;
+        if (std::abs(way) > 150) way = std::copysign(120, way);
+        way = aim(way, azimuthFast);
+        legEnd_ = azimuth_ + way;
+        legLength_ = std::abs(way);
+        azimuth = angles_.azimuth + way;
+        altitudeEnd_ = altitude = angles_.altitude + aim(to.altitude - angles_.altitude, altitudeFast);
+        stage_ = Stage::Turning;
         waiting_ = 0;
     }
-    motors_->goTo(Axis::Azimuth, azimuth, fast);
-    motors_->goTo(Axis::Altitude, altitude, fast);
+    motors_->goTo(Axis::Azimuth, azimuth, azimuthFast);
+    motors_->goTo(Axis::Altitude, altitude, altitudeFast);
 }
 
 // Sets both motors to the speed at which the place moves, plus a little to make up for being ahead or behind.
@@ -194,7 +204,7 @@ void Telescope::keepWithinLimits() {
         fail("stopped above the highest allowed altitude, " + degrees(limits_.highest));
     } else if (stage_ != Stage::None && std::abs(legEnd_ - azimuth_) > legLength_ + 10) {
         fail("the mount turned the wrong way round, so it was stopped to protect the cables");
-    } else if ((stage_ == Stage::Fast || stage_ == Stage::Slow) && Clock::now() - lastMoved_ > options_.stall) {
+    } else if (stage_ == Stage::Turning && Clock::now() - lastMoved_ > options_.stall) {
         fail("the mount has stopped moving in the middle of a GoTo. Is something in its way?");
     } else if (!busy() && tracking_ && (leavingLimits() || std::abs(azimuth_) > options_.cable + 60)) {
         fail(leavingLimits() ? "tracking was switched off at " + degrees(altitude) + ", outside the allowed altitudes" : "tracking was switched off to protect the cables");
@@ -215,7 +225,7 @@ void Telescope::poll() {
     const auto t = options_.now();
 
     Stage stage;
-    bool tracking;
+    bool tracking, still;
     Equatorial place;
     {
         std::lock_guard lock(mutex_);
@@ -224,10 +234,12 @@ void Telescope::poll() {
             known_ = false;
             throw DeviceError(kInvalidOperation, "the mount was switched off and on, so it has to be aligned again. Level the tube, point it north and connect");
         }
+        // By the speed, because two readings in quick succession hardly differ while it is still running out.
+        still = std::hypot(turn, climb) < 0.0001 + 0.05 * std::max(seconds(t - read_), 0.0);
         take(a, t);
         if (std::abs(turn) + std::abs(climb) > 0.005) lastMoved_ = Clock::now();
         if (stopping_ && !stopping) return; // asked for just now: the next round sees to it
-        if (stopping && std::abs(turn) < 0.02 && std::abs(climb) < 0.02) {
+        if (stopping && still) {
             stopping_ = false;
             stage_ = Stage::None;
             speeds_[0] = speeds_[1] = 0;
@@ -247,15 +259,16 @@ void Telescope::poll() {
         return;
     }
     if (stage != Stage::Settling) {
-        if (!motors_->finished(Axis::Azimuth) || !motors_->finished(Axis::Altitude)) {
+        // The motors say that they are finished while they are still running out.
+        if (!motors_->finished(Axis::Azimuth) || !motors_->finished(Axis::Altitude) || !still) {
             waiting_ = 0;
             return;
         }
-        bool there, last, far;
+        bool there, last;
         {
             std::lock_guard lock(mutex_);
             // Not at once: the angles may have been read just before it finished, or it may not have begun yet.
-            there = std::abs(legEnd_ - azimuth_) < 1 && std::abs(altitudeEnd_ - angles_.altitude) < 1;
+            there = std::abs(legEnd_ - azimuth_) < 2 && std::abs(altitudeEnd_ - angles_.altitude) < 2;
             if (!there && ++waiting_ >= 8) {
                 fail("the GoTo ended far from its target");
                 stopping_ = hurry_ = true;
@@ -263,11 +276,9 @@ void Telescope::poll() {
             const auto to = alignment_.toMotors(goal_, t);
             const double azimuth = std::abs(cablePlan(to.azimuth) - azimuth_), altitude = std::abs(to.altitude - angles_.altitude);
             last = azimuth < 0.03 && altitude < 0.03;
-            far = azimuth > 2; // another part of a long way
         }
         if (!there) return;
-        if (far) return launch(true);
-        if (!last && slowRounds_++ < 3) return launch(false);
+        if (!last && ++parts_ < 12) return launch();
         std::lock_guard lock(mutex_);
         stage_ = Stage::Settling;
         settling_ = 0;
@@ -524,10 +535,10 @@ void Telescope::goTo(Equatorial e, bool byAlignment) {
         if (!tracking_) throw DeviceError(kInvalidOperation, "switch tracking on before a GoTo");
         checkTarget(e);
         error_.clear();
-        stage_ = Stage::Fast; // before the command, so that nobody can see it as finished too early
+        stage_ = Stage::Turning; // before the command, so that nobody can see it as finished too early
         goal_ = e;
         lastMoved_ = Clock::now();
-        slowRounds_ = 0;
+        parts_ = 0;
     }
     try {
         for (const auto a : kAxes) motors_->turn(a, 0); // tracking, or it would go on during the GoTo
@@ -536,7 +547,7 @@ void Telescope::goTo(Equatorial e, bool byAlignment) {
             std::lock_guard lock(mutex_);
             take(a, options_.now());
         }
-        launch(true);
+        launch();
     } catch (const LinkError& x) {
         std::lock_guard lock(mutex_);
         stopping_ = true; // it may have started all the same

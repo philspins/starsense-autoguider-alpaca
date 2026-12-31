@@ -113,8 +113,22 @@ solved places bring GoTos and tracking within 0.03° everywhere. This replaces t
 Not in the simulation, so real results will be worse: play in the gears, bending, and refraction (0.1° at an altitude of 10°).
 
 To find out in 3.6: which way each motor counts and turns, whether speeds are in the expected unit, how close slow
-GoTos end, whether the angles start at 0 when switched on, and whether the motors work without the start-up commands
-that INDI sends when there is no hand control.
+GoTos end, and whether the motors move without the start-up commands that INDI sends when there is no hand control.
+
+3.1 is done, on 31 December 2026: with the focus motor on the hand control's port and no hand control, both motors
+(version 5.14) answer through the focus motor's USB cable, in about 9 ms, also through the USB hub of an ASI585MC Pro.
+Their angles were 0 after switching on. The focus motor (version 7.16) reported limits of 0 and 0 until it was
+calibrated with CPWI; since then 2,378 to 45,184, which makes 42,806 steps. That completes 1.5.
+
+3.6 has begun, the same day, without a hand control and without start-up commands. The arrow-button command moves both
+motors. Positive is clockwise seen from above, and upwards, as assumed; this was checked by eye. Measured speeds are
+0.2675 and 1.000 degrees per second, as in the manual. After a stop at 1 degree per second the mount runs on by about 0.1 degree.
+The tracking command gives 0.1000 degrees per second when asked for 0.1, both ways, and slow GoTos (1 degree per second) end within 0.006 degree.
+
+Fast GoTos (5 degrees per second) are rough. They take about 2 degrees to brake and end 0.2 to 0.6 degree from the target.
+Two of five first ran 3.6 and 3.9 degrees too far and came back, and "finished" is reported while the mount is still running
+out. So the driver uses them for longer ways only, aims them 5 degrees short and does the rest slowly, and the
+simulated mount now behaves the same way. Left in 3.6: the driver itself on the real mount.
 
 What must be decided or found out:
 - **Who solves the pictures for the one-button alignment.** The SSAG has its own sky recognition, which would need no

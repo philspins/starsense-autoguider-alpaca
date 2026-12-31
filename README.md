@@ -45,7 +45,8 @@ On Windows it can start by itself at sign-in, without a window (run this again a
 
 ## Focus motor (not yet tried on a real one)
 The same program offers a "Celestron Focus Motor" focuser, for the Celestron focus motor on its own USB cable.
-Positions match those in CPWI and on the hand control. The motor must have been calibrated once with the hand control, CPWI or Celestron's Focuser Utility; close
+Positions count from 0 at the inward end. CPWI shows the same count plus the motor's inward limit, which calibration sets
+(2,378 on the motor tested), so its numbers are higher by that much. The motor must have been calibrated once with the hand control, CPWI or Celestron's Focuser Utility; close
 those programs before connecting. So far it has passed its tests and ConformU with a simulated motor only.
 To try it without the hardware:
 
@@ -56,9 +57,12 @@ It also offers a "NexStar SE Mount" telescope, for a NexStar 6SE or 8SE without 
 plate-solved pictures and turns the motors itself, so nothing has to be done on the hand control. So far it has
 passed its tests and ConformU's conformance check with a simulated mount only.
 
-**Cable.** Plug the focus motor into the mount's AUX port and its USB cable into the computer: one cable then serves
-both. Celestron describes this for CPWI; on a 6SE it is still to be tried. The hand control's USB cable is the
-alternative. If both are there and you want that one, name its port with `--mount-port`. Close CPWI first.
+**Cable.** Plug the focus motor into the mount's AUX port, or into the port the hand control normally uses, and its USB
+cable into the computer: one cable then serves both. On a 6SE with motor version 5.14 the motors answer that way
+without a hand control; moving them is still to be tried. The hand control's USB cable is the alternative. If both are there and you want that one, name its port with `--mount-port`. Close CPWI first.
+
+The focus motor and the SSAG can share the USB hub of a ZWO ASI585MC Pro, with one cable to the computer: in a
+one-minute test 50 pictures and 2,328 motor readings arrived without a loss. The ZWO camera was not taking pictures then.
 
 **An evening with it**
 1. Once only: enter your location and the highest safe altitude on the mount's [setup page](http://127.0.0.1:11121/setup).

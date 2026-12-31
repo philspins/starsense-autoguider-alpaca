@@ -36,7 +36,8 @@ struct FocuserOptions {
 };
 
 // Positions count from 0 to maxStep(), the range found by the motor's own calibration, in the motor's own direction, so
-// that they match CPWI and the hand control: 0 is the inward end, with the mirror at the back. INDI counts the other way.
+// that they run the same way as in CPWI: 0 is the inward end, with the mirror at the back. INDI counts the other way.
+// CPWI does not subtract the inward limit, so its numbers are higher by that.
 class Focuser {
 public:
     explicit Focuser(FocuserOptions options);

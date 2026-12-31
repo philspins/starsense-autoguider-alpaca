@@ -162,7 +162,7 @@ void Mount::set(const Faults& f) {
 void Mount::switchOffAndOn() {
     std::lock_guard lock(mutex_);
     step();
-    for (auto& m : motors_) m = {m.angle, m.angle, 0, 0, std::nullopt, 0};
+    for (auto& m : motors_) m = {.angle = m.angle, .zero = m.angle};
 }
 void Mount::knock(double azimuth) {
     std::lock_guard lock(mutex_);
@@ -226,15 +226,35 @@ void Mount::step() const {
     const double dt = std::chrono::duration<double>(now - last_).count() * options_.timeScale;
     last_ = now;
     elapsed_ += dt;
-    if (faults_.stuck) return;
     for (auto& m : motors_) {
-        if (m.target) {
-            const double left = *m.target - m.angle, way = m.goSpeed * dt;
-            if (std::abs(left) <= way) {
-                m.angle = *m.target;
-                m.target.reset();
-            } else m.angle += std::copysign(way, left);
-        } else m.angle += (m.move != 0 ? m.move : m.steady * (1 + options_.slip)) * dt;
+        if (faults_.stuck) {
+            m.velocity = 0;
+            continue;
+        }
+        for (double rest = dt; rest > 0;) {
+            double h = std::min(rest, 0.01), wanted = m.move != 0 ? m.move : m.steady * (1 + options_.slip);
+            if (m.target) {
+                const double left = (m.first ? *m.first : *m.target) - m.angle;
+                if (std::abs(left) < 0.002 + std::abs(m.velocity) * h && std::abs(m.velocity) < 0.3) { // there
+                    m.angle += left;
+                    m.velocity = 0;
+                    if (m.first) {
+                        m.first.reset();
+                        m.goSpeed = 3;
+                    } else {
+                        m.target.reset();
+                        m.finished = true;
+                    }
+                    continue;
+                }
+                if (m.goSpeed > options_.slow && !m.first && std::abs(left) < 1) m.finished = true;
+                wanted = std::copysign(std::min(m.goSpeed, 0.95 * std::sqrt(2 * options_.brakes * std::abs(left))), left);
+            } else if (m.velocity == wanted) h = rest; // nothing changes any more
+            const double before = m.velocity;
+            m.velocity += std::clamp(wanted - m.velocity, -options_.brakes * h, options_.brakes * h);
+            m.angle += (before + m.velocity) / 2 * h;
+            rest -= h;
+        }
     }
 }
 
@@ -254,12 +274,17 @@ std::optional<Bytes> Mount::carryOut(std::uint8_t device, std::uint8_t command, 
         if (data.size() != 3) return std::nullopt;
         double way = wrapSigned(number() / 16777216.0 * 360 - (m.angle - m.zero), 360);
         if (faults_.longWay && device == 0x10) way -= std::copysign(360, way);
-        m.target = m.angle + way + (std::abs(way) > 0.1 ? std::copysign(options_.off, way) : 0);
-        m.goSpeed = command == static_cast<std::uint8_t>(Command::GotoFast) ? options_.fast : options_.slow;
+        const bool fast = command == static_cast<std::uint8_t>(Command::GotoFast), tooFar = fast && ++fastOnes_ % 2 == 0 && options_.overrun > 0;
+        const double goal = m.angle + way;
+        m.first.reset();
+        if (tooFar) m.first = goal + std::copysign(options_.overrun, way);
+        m.target = goal + (std::abs(way) > 0.1 ? std::copysign(fast ? options_.rough : options_.off, tooFar ? -way : way) : 0);
+        m.goSpeed = fast ? options_.fast : options_.slow;
+        m.finished = false;
         m.move = 0;
         return Bytes{};
     }
-    case Command::SlewDone: return Bytes{static_cast<std::uint8_t>(m.target ? 0 : 0xFF)};
+    case Command::SlewDone: return Bytes{static_cast<std::uint8_t>(m.finished ? 0xFF : 0)};
     case Command::PositiveRate: case Command::NegativeRate:
         if (data.size() != 3) return std::nullopt;
         m.steady = number() / 1024 / 3600 * (command == static_cast<std::uint8_t>(Command::PositiveRate) ? 1 : -1);
@@ -268,6 +293,8 @@ std::optional<Bytes> Mount::carryOut(std::uint8_t device, std::uint8_t command, 
         if (data.size() != 1 || data[0] > 9) return std::nullopt;
         m.move = data[0] == 0 ? 0 : Motors::kSpeeds[data[0] - 1u] * (command == static_cast<std::uint8_t>(Command::MovePositive) ? 1 : -1);
         m.target.reset();
+        m.first.reset();
+        m.finished = true;
         return Bytes{};
     default: return std::nullopt;
     }

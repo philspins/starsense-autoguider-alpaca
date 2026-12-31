@@ -78,7 +78,7 @@ if(BUILD_TESTING)
                 alpaca-image alpaca-api alpaca-exposure alpaca-link
                 focuser-packets focuser-moves focuser-faults focuser-api
                 mount-sky mount-motors mount-cable mount-alignment
-                telescope-align telescope-pictures telescope-sync telescope-goto telescope-tracking telescope-moves telescope-limits telescope-faults telescope-api)
+                telescope-align telescope-pictures telescope-sync telescope-goto telescope-brakes telescope-tracking telescope-moves telescope-limits telescope-faults telescope-api)
     add_test(NAME ${suite} COMMAND ssag-tests --test-suite=${suite} --no-skipped-summary)
     set_tests_properties(${suite} PROPERTIES TIMEOUT 60
       FAIL_REGULAR_EXPRESSION "test cases: +0 ") # a misspelled suite runs nothing and would pass

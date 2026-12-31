@@ -109,7 +109,7 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
     using Time = TelescopeOptions::Time;
-    enum class Stage { None, Fast, Slow, Settling }; // of a GoTo
+    enum class Stage { None, Turning, Settling }; // of a GoTo
 
     void requireConnected() const;            // state lock held, as for the next group
     void requireIdle(bool byAlignment) const;
@@ -126,7 +126,7 @@ private:
     void run(std::stop_token);
     void openLink();                          // io lock held, as for the next group
     void poll();
-    void launch(bool fast);
+    void launch();
     bool follow(celestron::Equatorial);       // steers the motors. True when the telescope is exactly there.
     void stopMotors();
     void loseLink(const std::string& why);
@@ -142,7 +142,7 @@ private:
     std::mutex io_;                           // one conversation at a time. Taken before mutex_.
     std::unique_ptr<celestron::Motors> motors_; // null while the mount is lost
     std::optional<Time> steered_;             // when follow() last ran
-    int slowRounds_ = 0, settling_ = 0, waiting_ = 0; // of the current GoTo
+    int parts_ = 0, settling_ = 0, waiting_ = 0; // of the current GoTo
 
     mutable std::mutex mutex_;                // everything below
     std::condition_variable_any wake_, changed_;
