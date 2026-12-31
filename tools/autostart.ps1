@@ -14,8 +14,10 @@ if (-not $Off -and -not (Test-Path $source)) { throw "Build the project first: $
 
 $running = Get-Process $name -ErrorAction SilentlyContinue
 if ($running) {
-    # Disconnecting first puts the autoguider's own settings back.
-    try { Invoke-RestMethod -Method Put -Uri 'http://127.0.0.1:11121/api/v1/camera/0/connected' -Body 'Connected=false' -TimeoutSec 20 | Out-Null } catch {}
+    # Disconnecting first stops the focus motor and puts the autoguider's own settings back.
+    foreach ($device in 'focuser', 'camera') {
+        try { Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:11121/api/v1/$device/0/connected" -Body 'Connected=false' -TimeoutSec 20 | Out-Null } catch {}
+    }
     $running | Stop-Process -Force
     $running | Wait-Process -Timeout 10
 }

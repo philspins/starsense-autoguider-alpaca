@@ -1,7 +1,9 @@
-// The bridge: makes the SSAG available as an Alpaca camera.
+// The bridge: makes the SSAG available as an Alpaca camera, and the Celestron focus motor as an Alpaca focuser.
 #include "alpaca/camera.hpp"
 #include "alpaca/discovery.hpp"
+#include "alpaca/focuser.hpp"
 #include "alpaca/server.hpp"
+#include "sim/focus_motor.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -32,6 +34,8 @@ const char* const kUsage =
     "  --output F      write messages to this file instead of the screen, replacing it\n"
     "  --ssag-host H   default 169.254.54.1\n"
     "  --ssag-port N   default 80 (the simulator uses 8054)\n"
+    "  --focuser-port P  the focus motor's port, such as COM6 (default: found by itself)\n"
+    "  --simulate-focuser  offer a simulated focus motor instead of the real one\n"
     "  --settings F    settings file (default: in your user settings folder)\n";
 
 fs::path defaultSettingsFile() {
@@ -46,7 +50,7 @@ fs::path defaultSettingsFile() {
 
 struct Settings {
     fs::path file;
-    std::string uniqueId;
+    std::string uniqueId, focuserId; // programs use these to recognise the devices again
     int gain = 50;
 
     explicit Settings(fs::path f) : file(std::move(f)) {
@@ -54,13 +58,17 @@ struct Settings {
             const auto j = nlohmann::json::parse(in, nullptr, false);
             if (!j.is_object()) throw std::runtime_error("the settings file is damaged: " + file.string());
             uniqueId = j.value("uniqueId", "");
+            focuserId = j.value("focuserId", "");
             gain = j.value("gain", gain);
         }
-        if (uniqueId.empty()) { // first run: programs use this to recognise the camera again
-            std::random_device r;
-            for (int i = 0; i < 32; ++i) uniqueId += "0123456789abcdef"[r() & 15];
-            save();
-        }
+        bool changed = false;
+        for (auto* id : {&uniqueId, &focuserId})
+            if (id->empty()) { // first run
+                std::random_device r;
+                for (int i = 0; i < 32; ++i) *id += "0123456789abcdef"[r() & 15];
+                changed = true;
+            }
+        if (changed) save();
     }
     void save() const {
         if (file.has_parent_path()) fs::create_directories(file.parent_path());
@@ -68,7 +76,7 @@ struct Settings {
         part += ".new";
         {
             std::ofstream out(part);
-            out << nlohmann::json{{"uniqueId", uniqueId}, {"gain", gain}}.dump(2) << "\n";
+            out << nlohmann::json{{"uniqueId", uniqueId}, {"focuserId", focuserId}, {"gain", gain}}.dump(2) << "\n";
             if (!out) throw std::runtime_error("cannot save settings to " + file.string());
         }
         fs::rename(part, file);
@@ -80,6 +88,8 @@ struct Settings {
 int main(int argc, char** argv) {
     alpaca::CameraOptions camera;
     alpaca::ServerOptions server;
+    std::string focuserPort;
+    bool simulateFocuser = false;
     fs::path settingsFile = defaultSettingsFile();
     bool lan = false, log = false;
     try {
@@ -99,6 +109,8 @@ int main(int argc, char** argv) {
             }
             else if (a == "--ssag-host") camera.ssag.host = value();
             else if (a == "--ssag-port") camera.ssag.port = std::stoi(value());
+            else if (a == "--focuser-port") focuserPort = value();
+            else if (a == "--simulate-focuser") simulateFocuser = true;
             else if (a == "--settings") settingsFile = value();
             else throw std::invalid_argument(a);
         }
@@ -116,9 +128,8 @@ int main(int argc, char** argv) {
         Settings settings(settingsFile);
         std::mutex mutex;
         camera.gain = settings.gain;
-        server.uniqueId = settings.uniqueId;
         server.host = lan ? "0.0.0.0" : "127.0.0.1";
-        server.saveGain = [&](int gain) {
+        const auto saveGain = [&](int gain) {
             std::lock_guard lock(mutex);
             settings.gain = gain;
             settings.save();
@@ -127,17 +138,23 @@ int main(int argc, char** argv) {
             std::lock_guard lock(mutex);
             std::cout << line << std::endl;
         };
-        camera.ssag.onConnectFailure = [&](int n, const std::string& why) {
+        const auto say = [&](const std::string& what) {
             const std::time_t now = std::time(nullptr);
             char at[16];
             std::strftime(at, sizeof at, "%H:%M:%S", std::localtime(&now));
             std::lock_guard lock(mutex);
-            std::cout << at << "  connection try " << n << " failed: " << why << std::endl;
+            std::cout << at << "  " << what << std::endl;
         };
+        camera.ssag.onConnectFailure = [&](int n, const std::string& why) { say("connection try " + std::to_string(n) + " failed: " + why); };
         alpaca::Camera device(camera);
-        alpaca::Server web(device, server);
+        celestron::sim::FocusMotor simulated(1'000, 41'000, 21'000, 4'000);
+        alpaca::FocuserOptions motor;
+        motor.log = say;
+        motor.open = [&] { return simulateFocuser ? simulated.open() : alpaca::openFocuserPort(focuserPort); };
+        alpaca::Focuser focuser(motor);
+        alpaca::Server web({alpaca::cameraApi(device, settings.uniqueId, saveGain), alpaca::focuserApi(focuser, settings.focuserId)}, server);
         web.start();
-        std::cout << "StarSense Autoguider camera ready on port " << web.port() << (lan ? ", open to your network" : ", this computer only")
+        std::cout << "StarSense Autoguider camera and " << (simulateFocuser ? "simulated " : "") << "focus motor ready on port " << web.port() << (lan ? ", open to your network" : ", this computer only")
                   << ".\nSetup page: http://127.0.0.1:" << web.port() << "/setup\n";
         std::optional<alpaca::Discovery> discovery;
         try {
@@ -148,6 +165,7 @@ int main(int argc, char** argv) {
         std::cout << "Press Ctrl+C to stop." << std::endl;
         while (!stopping) std::this_thread::sleep_for(std::chrono::milliseconds(100));
         std::cout << "Stopping, and putting the autoguider's settings back." << std::endl;
+        focuser.disconnect();
         device.disconnect();
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";

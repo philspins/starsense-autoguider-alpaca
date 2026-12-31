@@ -1,22 +1,18 @@
 // The Alpaca web interface: device API, management API and setup pages.
 #pragma once
-#include "alpaca/camera.hpp"
+#include "alpaca/device.hpp"
 
-#include <atomic>
 #include <functional>
-#include <map>
 #include <memory>
 #include <string>
-#include <string_view>
+#include <vector>
 
 namespace alpaca {
 
 struct ServerOptions {
     std::string host = "127.0.0.1"; // "0.0.0.0" to accept other computers
     int port = 11121;
-    std::string uniqueId; // must stay the same between runs
-    std::function<void(int gain)> saveGain;             // called when the setup page changes it
-    std::function<void(const std::string& line)> log;   // one line per request
+    std::function<void(const std::string& line)> log; // one line per request
 };
 
 struct Reply {
@@ -26,7 +22,7 @@ struct Reply {
 
 class Server {
 public:
-    Server(Camera& camera, ServerOptions options);
+    Server(std::vector<DeviceApi> devices, ServerOptions options); // at most one of each kind
     ~Server();
     Server(const Server&) = delete;
     Server& operator=(const Server&) = delete;

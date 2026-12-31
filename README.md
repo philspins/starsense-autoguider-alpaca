@@ -43,6 +43,16 @@ On Windows it can start by itself at sign-in, without a window (run this again a
 
     powershell -ExecutionPolicy Bypass -File tools\autostart.ps1
 
+## Focus motor (not yet tried on a real one)
+The same program offers a "Celestron Focus Motor" focuser, for the Celestron focus motor on its own USB cable.
+The motor must have been calibrated once with the hand control, CPWI or Celestron's Focuser Utility; close
+those programs before connecting. So far it has passed its tests and ConformU with a simulated motor only.
+To try it without the hardware:
+
+    build/Release/ssag-alpaca --simulate-focuser --port 11122 --settings build/simulated.json
+
+The next steps, and the mount, are in [docs/mount-and-focuser-plan.md](docs/mount-and-focuser-plan.md).
+
 ## Take frames without Alpaca
 With the SSAG connected as above:
 
@@ -54,4 +64,5 @@ Without the hardware, run `ssag-simulator` in another window and add `--host 127
 ## Libraries
 [IXWebSocket](https://github.com/machinezone/IXWebSocket) (BSD-3-Clause),
 [JSON for Modern C++](https://github.com/nlohmann/json) (MIT) and, for the tests,
-[doctest](https://github.com/doctest/doctest) (MIT).
+[doctest](https://github.com/doctest/doctest) (MIT). The focus motor's commands follow
+[INDI](https://github.com/indilib/indi)'s Celestron driver (LGPL 2.1 or later).

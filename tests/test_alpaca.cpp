@@ -74,9 +74,7 @@ struct Rig {
         camera = std::make_unique<Camera>(c);
         ServerOptions s;
         s.port = 0;
-        s.uniqueId = "test-id";
-        s.saveGain = [this](int g) { savedGain = g; };
-        server = std::make_unique<Server>(*camera, s);
+        server = std::make_unique<Server>(std::vector{cameraApi(*camera, "test-id", [this](int g) { savedGain = g; })}, s);
     }
     void startSsag() {
         ssag = std::make_unique<sim::Simulator>(quickSim(ssagPort));
@@ -251,7 +249,7 @@ TEST_CASE("a second copy cannot share the port") {
     rig.server->start();
     ServerOptions same;
     same.port = rig.server->port();
-    Server second(*rig.camera, same);
+    Server second({cameraApi(*rig.camera, "test-id")}, same);
     CHECK_THROWS_AS(second.start(), std::runtime_error);
 }
 

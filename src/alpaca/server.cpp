@@ -2,30 +2,14 @@
 
 #include <ixwebsocket/IXHttpServer.h>
 #include <ixwebsocket/IXNetSystem.h>
-#include <nlohmann/json.hpp>
 
-#include <algorithm>
-#include <charconv>
+#include <atomic>
 #include <chrono>
-#include <optional>
 #include <stdexcept>
-#include <vector>
-
-#ifndef SSAG_ALPACA_VERSION
-#define SSAG_ALPACA_VERSION "0.0"
-#endif
 
 namespace alpaca {
-namespace {
 
 using json = nlohmann::json;
-
-const std::string kName = "StarSense Autoguider";
-const std::string kDevicePrefix = "/api/v1/camera/0/";
-const std::string kSetupPath = "/setup/v1/camera/0/setup";
-
-// The request itself is wrong. Alpaca wants plain text and status 400, not an ASCOM error.
-struct BadRequest : std::runtime_error { using std::runtime_error::runtime_error; };
 
 std::string lower(std::string s) {
     for (auto& c : s)
@@ -47,61 +31,7 @@ std::string urlDecode(std::string_view s) {
     return out;
 }
 
-template <class T>
-std::optional<T> parseNumber(std::string_view s) {
-    if (s.starts_with('+')) s.remove_prefix(1);
-    T v{};
-    const auto [end, error] = std::from_chars(s.data(), s.data() + s.size(), v);
-    if (error != std::errc{} || end != s.data() + s.size()) return std::nullopt;
-    return v;
-}
-
-class Parameters {
-public:
-    // Names in a URL may use any case. Names in a form must be spelled exactly.
-    Parameters(std::string_view text, bool exact) : exact_(exact) {
-        while (!text.empty()) {
-            const auto end = text.find('&');
-            const auto item = text.substr(0, end);
-            const auto eq = item.find('=');
-            auto key = urlDecode(item.substr(0, eq));
-            if (!key.empty()) values_[exact ? key : lower(key)] = eq == std::string_view::npos ? "" : urlDecode(item.substr(eq + 1));
-            if (end == std::string_view::npos) break;
-            text.remove_prefix(end + 1);
-        }
-    }
-    std::optional<std::string> find(const std::string& key) const {
-        const auto it = values_.find(exact_ ? key : lower(key));
-        return it == values_.end() ? std::nullopt : std::optional(it->second);
-    }
-    std::string text(const std::string& key) const {
-        const auto v = find(key);
-        if (!v) throw BadRequest("missing parameter: " + key);
-        return *v;
-    }
-    template <class T>
-    T number(const std::string& key) const {
-        const auto v = parseNumber<T>(text(key));
-        if (!v) throw BadRequest("not a valid number: " + key);
-        return *v;
-    }
-    bool boolean(const std::string& key) const {
-        const auto v = lower(text(key));
-        if (v != "true" && v != "false") throw BadRequest("must be true or false: " + key);
-        return v == "true";
-    }
-    std::uint32_t id(const std::string& key) const {
-        const auto v = find(key);
-        if (!v) return 0;
-        const auto n = parseNumber<std::uint32_t>(*v);
-        if (!n) throw BadRequest("not a valid number: " + key);
-        return *n;
-    }
-
-private:
-    bool exact_;
-    std::map<std::string, std::string> values_;
-};
+namespace {
 
 // Windows lets two programs listen on one port if both allow address reuse, as the web library does.
 // Requests would then reach either of them, so check that nobody else has the port.
@@ -132,128 +62,14 @@ std::string page(const std::string& body) {
 } // namespace
 
 struct Server::Impl {
-    Impl(Camera& c, ServerOptions o) : camera(c), options(std::move(o)), http(options.port, options.host, 64, 64) { addMethods(); }
+    Impl(std::vector<DeviceApi> d, ServerOptions o) : devices(std::move(d)), options(std::move(o)), http(options.port, options.host, 64, 64) {}
 
-    Camera& camera;
+    const std::vector<DeviceApi> devices;
     const ServerOptions options;
     ix::HttpServer http;
     std::atomic<std::uint32_t> transactions{0};
 
-    using Get = std::function<json()>;
-    using Put = std::function<json(const Parameters&)>; // null when there is no value to return
-    std::map<std::string, Get> gets;
-    std::map<std::string, Put> puts;
-
-    void addMethods() {
-        const auto online = [this] {
-            if (!camera.connected()) throw DeviceError(kNotConnected, "the camera is not connected");
-        };
-        const auto fixed = [online](json v) { return [online, v] { online(); return v; }; };
-        const auto missing = [](const std::string& what) { return DeviceError(kNotImplemented, what + " is not available on this camera"); };
-
-        // Common to every ASCOM device.
-        gets["name"] = [] { return json(kName); };
-        gets["description"] = [] { return json("Celestron StarSense Autoguider"); };
-        gets["driverinfo"] = [] { return json("StarSense Autoguider Alpaca bridge " SSAG_ALPACA_VERSION ". Uses the autoguider's own web interface; not made by Celestron."); };
-        gets["driverversion"] = [] { return json(SSAG_ALPACA_VERSION); };
-        gets["interfaceversion"] = [] { return json(4); };
-        gets["supportedactions"] = [] { return json::array(); };
-        gets["connected"] = [this] { return json(camera.connected()); };
-        gets["connecting"] = [this] { return json(camera.connecting()); };
-        gets["devicestate"] = [this, online] {
-            online();
-            json list = json::array();
-            const auto add = [&](const char* name, const json& v) { list.push_back({{"Name", name}, {"Value", v}}); };
-            add("CameraState", static_cast<int>(camera.state()));
-            try {
-                add("ImageReady", camera.imageReady());
-            } catch (const DeviceError&) {
-                // Only known values belong in this list, and after a failed exposure this one is not.
-            }
-            if (const auto p = camera.percentCompleted()) add("PercentCompleted", *p);
-            return list;
-        };
-        puts["connected"] = [this](const Parameters& p) {
-            p.boolean("Connected") ? camera.connect() : camera.disconnect();
-            return json();
-        };
-        puts["connect"] = [this](const Parameters&) { camera.beginConnect(); return json(); };
-        puts["disconnect"] = [this](const Parameters&) { camera.beginDisconnect(); return json(); };
-        puts["action"] = [](const Parameters& p) -> json {
-            p.text("Parameters");
-            throw DeviceError(kActionNotImplemented, "there is no action called " + p.text("Action"));
-        };
-        for (const std::string n : {"commandblind", "commandbool", "commandstring"})
-            puts[n] = [missing, n](const Parameters& p) -> json { p.text("Command"); p.boolean("Raw"); throw missing(n); };
-
-        // What the camera is.
-        gets["cameraxsize"] = fixed(Camera::kWidth);
-        gets["cameraysize"] = fixed(Camera::kHeight);
-        gets["pixelsizex"] = gets["pixelsizey"] = fixed(Camera::kPixelMicrons);
-        gets["sensorname"] = fixed("IMX462");
-        gets["sensortype"] = fixed(0); // monochrome
-        gets["maxadu"] = fixed(ssag::kSaturated);
-        gets["exposuremin"] = fixed(ssag::kMinExposureUs / 1e6);
-        gets["exposuremax"] = fixed(ssag::kMaxExposureUs / 1e6);
-        gets["exposureresolution"] = fixed(Camera::kExposureStep);
-        gets["maxbinx"] = gets["maxbiny"] = fixed(1);
-        gets["gainmin"] = fixed(ssag::kMinGain);
-        gets["gainmax"] = fixed(ssag::kMaxGain);
-        gets["readoutmodes"] = fixed(Camera::readoutModes());
-        gets["canabortexposure"] = fixed(true);
-        for (const std::string n : {"canasymmetricbin", "canfastreadout", "cangetcoolerpower", "canpulseguide", "cansetccdtemperature", "canstopexposure", "hasshutter"})
-            gets[n] = fixed(false);
-
-        // What it does not have.
-        for (const std::string n : {"bayeroffsetx", "bayeroffsety", "ccdtemperature", "cooleron", "coolerpower", "electronsperadu", "fastreadout",
-                                    "fullwellcapacity", "gains", "heatsinktemperature", "ispulseguiding", "offset", "offsetmax", "offsetmin", "offsets",
-                                    "setccdtemperature", "subexposureduration"})
-            gets[n] = [online, missing, n]() -> json { online(); throw missing(n); };
-        const auto refuse = [&](const std::string& n, std::function<void(const Parameters&)> check) {
-            puts[n] = [online, missing, n, check](const Parameters& p) -> json { check(p); online(); throw missing(n); };
-        };
-        refuse("cooleron", [](const Parameters& p) { p.boolean("CoolerOn"); });
-        refuse("fastreadout", [](const Parameters& p) { p.boolean("FastReadout"); });
-        refuse("offset", [](const Parameters& p) { p.number<int>("Offset"); });
-        refuse("setccdtemperature", [](const Parameters& p) { p.number<double>("SetCCDTemperature"); });
-        refuse("subexposureduration", [](const Parameters& p) { p.number<double>("SubExposureDuration"); });
-        refuse("pulseguide", [](const Parameters& p) { p.number<int>("Direction"); p.number<int>("Duration"); });
-        refuse("stopexposure", [](const Parameters&) {});
-
-        // Settings.
-        gets["gain"] = [this] { return json(camera.gain()); };
-        puts["gain"] = [this](const Parameters& p) { camera.setGain(p.number<int>("Gain")); return json(); };
-        gets["readoutmode"] = [this] { return json(camera.readoutMode()); };
-        puts["readoutmode"] = [this](const Parameters& p) { camera.setReadoutMode(p.number<int>("ReadoutMode")); return json(); };
-        gets["binx"] = gets["biny"] = [this] { return json(camera.binning()); };
-        puts["binx"] = [this](const Parameters& p) { camera.setBinning(p.number<int>("BinX")); return json(); };
-        puts["biny"] = [this](const Parameters& p) { camera.setBinning(p.number<int>("BinY")); return json(); };
-        const auto area = [this](const std::string& name, int Camera::Area::* field) {
-            gets[lower(name)] = [this, field] { return json(camera.area().*field); };
-            puts[lower(name)] = [this, name, field](const Parameters& p) { camera.setArea(field, p.number<int>(name)); return json(); };
-        };
-        area("StartX", &Camera::Area::x);
-        area("StartY", &Camera::Area::y);
-        area("NumX", &Camera::Area::w);
-        area("NumY", &Camera::Area::h);
-
-        // Exposures. The image itself is handled separately, because of its size.
-        puts["startexposure"] = [this](const Parameters& p) {
-            const auto seconds = p.number<double>("Duration");
-            camera.startExposure(seconds, p.boolean("Light"));
-            return json();
-        };
-        puts["abortexposure"] = [this](const Parameters&) { camera.abortExposure(); return json(); };
-        gets["camerastate"] = [this] { return json(static_cast<int>(camera.state())); };
-        gets["imageready"] = [this] { return json(camera.imageReady()); };
-        gets["percentcompleted"] = [this] {
-            const auto p = camera.percentCompleted();
-            if (!p) throw DeviceError(kInvalidOperation, "no exposure is running");
-            return json(*p);
-        };
-        gets["lastexposureduration"] = [this] { return json(camera.lastExposureSeconds()); };
-        gets["lastexposurestarttime"] = [this] { return json(camera.lastExposureStart()); };
-    }
+    static std::string setupAddress(const DeviceApi& d) { return "/setup/v1/" + d.type + "/0/setup"; }
 
     static Reply jsonReply(const json& value, std::uint32_t client, std::uint32_t server, int error = 0, const std::string& message = {}) {
         json j{{"ClientTransactionID", client}, {"ServerTransactionID", server}, {"ErrorNumber", error}, {"ErrorMessage", message}};
@@ -262,19 +78,19 @@ struct Server::Impl {
         return {200, "application/json; charset=utf-8", j.dump(-1, ' ', false, json::error_handler_t::replace)};
     }
 
-    Reply device(const std::string& method, const std::string& name, const Parameters& p, const std::string& accept) {
-        const bool image = method == "GET" && (name == "imagearray" || name == "imagearrayvariant");
-        const auto get = gets.find(name);
-        const auto put = puts.find(name);
-        if (!image && (method == "GET" ? get == gets.end() : put == puts.end()))
-            throw BadRequest("the camera has no " + method + " method called " + name);
+    Reply device(const DeviceApi& d, const std::string& method, const std::string& name, const Parameters& p, const std::string& accept) {
+        const bool image = d.image && method == "GET" && (name == "imagearray" || name == "imagearrayvariant");
+        const auto get = d.gets.find(name);
+        const auto put = d.puts.find(name);
+        if (!image && (method == "GET" ? get == d.gets.end() : put == d.puts.end()))
+            throw BadRequest("the " + d.type + " has no " + method + " method called " + name);
         p.id("ClientID"); // unused, but must be valid
         const auto client = p.id("ClientTransactionID");
         const auto server = ++transactions;
         const bool binary = image && lower(accept).find("application/imagebytes") != std::string::npos;
         try {
             if (image) {
-                const auto im = camera.image();
+                const auto im = d.image();
                 return binary ? Reply{200, "application/imagebytes", toImageBytes(*im, client, server)}
                               : Reply{200, "application/json; charset=utf-8", toImageJson(*im, client, server)};
             }
@@ -292,55 +108,44 @@ struct Server::Impl {
             v = {{"ServerName", "StarSense Autoguider Alpaca bridge"}, {"Manufacturer", "Independent open-source project"},
                  {"ManufacturerVersion", SSAG_ALPACA_VERSION}, {"Location", ""}};
         else if (path == "/management/v1/configureddevices")
-            v = json::array({{{"DeviceName", kName}, {"DeviceType", "Camera"}, {"DeviceNumber", 0}, {"UniqueID", options.uniqueId}}});
+            for (v = json::array(); const auto& d : devices) {
+                auto type = d.type;
+                type[0] = static_cast<char>(type[0] - 'a' + 'A');
+                v.push_back({{"DeviceName", d.name}, {"DeviceType", type}, {"DeviceNumber", 0}, {"UniqueID", d.uniqueId}});
+            }
         else throw BadRequest("unknown management request");
         return jsonReply(v, p.id("ClientTransactionID"), ++transactions);
     }
 
-    Reply setup(const std::string& method, const std::string& body) {
-        std::string note;
-        if (method != "GET") {
-            const int gain = Parameters(body, true).number<int>("gain");
-            if (gain < ssag::kMinGain || gain > ssag::kMaxGain) {
-                note = "<p><strong>Gain must be 0 to 200. Nothing was changed.</strong></p>";
-            } else {
-                camera.setStartingGain(gain);
-                if (options.saveGain) options.saveGain(gain);
-                note = "<p><strong>Saved.</strong></p>";
-            }
-        }
-        return {200, "text/html; charset=utf-8", page(
-            "<h1>Camera setup</h1>" + note + "<form method=\"post\" action=\"" + kSetupPath + "\"><p><label>Gain, 0 to 200: "
-            "<input name=\"gain\" type=\"number\" min=\"0\" max=\"200\" required value=\"" + std::to_string(camera.startingGain()) +
-            "\"></label> <button>Save</button></p></form><p>Used by programs that do not set the gain themselves, such as PHD2. Every 20 steps "
-            "make stars twice as bright, up to 100, with more noise and brighter stars overexposed. It takes effect at the next exposure.</p><p><a href=\"/setup\">Back</a></p>")};
-    }
-
     Reply frontPage() {
-        return {200, "text/html; charset=utf-8", page(
-            "<h1>StarSense Autoguider camera</h1><p>Alpaca bridge version " SSAG_ALPACA_VERSION ", an independent open-source project.</p><p>The camera is <strong>" +
-            std::string(camera.connected() ? "connected" : "not connected") + "</strong>.</p><p><a href=\"" + kSetupPath + "\">Camera setup</a></p>"
-            "<p>While it is in use, keep the autoguider's own web page closed and do not start guiding from the hand control.</p>")};
+        std::string list;
+        for (const auto& d : devices)
+            list += "<li><a href=\"" + setupAddress(d) + "\">" + d.name + "</a>: " + (d.connected() ? "connected" : "not connected") + "</li>";
+        return html("<h1>StarSense Autoguider bridge</h1><p>Version " SSAG_ALPACA_VERSION ", an independent open-source project.</p><ul>" + list + "</ul>");
     }
+    static Reply html(const std::string& body) { return {200, "text/html; charset=utf-8", page(body)}; }
 
     Reply route(const std::string& method, const std::string& target, const std::string& body, const std::string& accept) {
         const auto q = target.find('?');
         const auto path = target.substr(0, q);
         const auto query = q == std::string::npos ? std::string() : target.substr(q + 1);
-        if (path == kSetupPath && (method == "GET" || method == "POST")) return setup(method, body);
+        if (method == "GET" || method == "POST")
+            for (const auto& d : devices)
+                if (path == setupAddress(d)) return html(d.setup(method == "POST" ? &body : nullptr, path) + "<p><a href=\"/setup\">Back</a></p>");
         if (method == "GET" && (path == "/" || path == "/setup")) return frontPage();
         if (method != "GET" && method != "PUT") throw BadRequest("only GET and PUT are supported");
         const Parameters p(method == "GET" ? query : body, method == "PUT");
         if (method == "GET" && path.starts_with("/management/")) return management(path, p);
-        if (path.starts_with(kDevicePrefix)) return device(method, path.substr(kDevicePrefix.size()), p, accept);
-        throw BadRequest("unknown address: the only device here is /api/v1/camera/0");
+        for (const auto& d : devices)
+            if (const auto prefix = "/api/v1/" + d.type + "/0/"; path.starts_with(prefix)) return device(d, method, path.substr(prefix.size()), p, accept);
+        throw BadRequest("unknown address: there is no such device here");
     }
 };
 
-Server::Server(Camera& c, ServerOptions o) {
+Server::Server(std::vector<DeviceApi> d, ServerOptions o) {
     static const bool network = ix::initNetSystem();
     (void)network;
-    impl_ = std::make_unique<Impl>(c, std::move(o));
+    impl_ = std::make_unique<Impl>(std::move(d), std::move(o));
 }
 Server::~Server() { impl_->http.stop(); }
 int Server::port() const { return impl_->http.getPort(); }
