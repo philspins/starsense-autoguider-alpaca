@@ -93,13 +93,25 @@ void FocusMotor::step() const {
     if (faults_.backwards) position_ = std::max(0.0, position_ - std::copysign(way, left));
     else if (std::abs(left) <= way) {
         position_ = target_;
-        moving_ = false;
+        moving_ = returnTo_.has_value();
+        if (moving_) target_ = *returnTo_;
+        returnTo_.reset();
     } else position_ += std::copysign(way, left);
 }
 
 void FocusMotor::receive(const Bytes& raw, Bytes& out) {
     std::lock_guard lock(mutex_);
     step();
+    if (raw[3] == static_cast<std::uint8_t>(Device::Azimuth) || raw[3] == static_cast<std::uint8_t>(Device::Altitude)) {
+        // The mount's motors, on the same wires. Only questions so far.
+        Bytes answer;
+        if (raw[4] == static_cast<std::uint8_t>(Command::GetVersion)) answer = {5, 14};
+        else if (raw[4] == static_cast<std::uint8_t>(Command::GetPosition)) answer = {0, 0, 0};
+        else return;
+        const auto reply = encode({raw[3], raw[2], raw[4], answer});
+        out.insert(out.end(), reply.begin(), reply.end());
+        return;
+    }
     if (raw[3] != static_cast<std::uint8_t>(Device::Focuser)) return;
     if (faults_.echo) out.insert(out.end(), raw.begin(), raw.end());
     if (faults_.silent > 0) {
@@ -123,6 +135,11 @@ void FocusMotor::receive(const Bytes& raw, Bytes& out) {
         if (data.size() != 3) return;
         target_ = static_cast<std::uint32_t>(data[0] << 16 | data[1] << 8 | data[2]);
         moving_ = std::abs(target_ - position_) >= 0.5;
+        returnTo_.reset();
+        if (faults_.overshoot > 0 && target_ < position_) {
+            returnTo_ = target_;
+            target_ -= std::min(target_, static_cast<std::uint32_t>(faults_.overshoot));
+        }
         break;
     case Command::SlewDone: answer = {static_cast<std::uint8_t>(moving_ ? 0 : 0xFF)}; break;
     case Command::MovePositive:

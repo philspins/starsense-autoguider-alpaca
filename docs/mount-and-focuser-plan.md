@@ -1,14 +1,15 @@
 # Plan: focus motor and mount drivers
 
 Goal: one background program that offers the guide camera, the focus motor and the NexStar 6SE to
-N.I.N.A. and Polaris over Alpaca, so CPWI does not have to run.
+N.I.N.A. and Polaris over Alpaca, so CPWI does not have to run. The hand control must not be needed either:
+the mount is aligned from plate-solved pictures.
 
 ## What is known
 | | Focus motor | Mount |
 |---|---|---|
 | Connection | Its own USB cable: a serial port, USB ID 15A2:A50F, "Celestron Focuser" | USB on the hand control: a serial port, USB ID 067B:23A3 |
 | Commands | Celestron's AUX packets, 9600 baud. Working example: INDI's `drivers/focuser/celestron.cpp` | Celestron's published NexStar commands, 9600 baud, plus AUX packets passed on to the motors |
-| Before use | Must have been calibrated once (hand control, CPWI or Celestron's Focuser Utility) | Must be aligned on the hand control each time |
+| Before use | Must have been calibrated once (hand control, CPWI or Celestron's Focuser Utility) | Nothing with part 3. Without it: aligned on the hand control each time |
 | Alternative | Celestron has its own ASCOM driver for the USB cable. N.I.N.A. users have reported wrong positions and lost connections with it | CPWI |
 
 INDI's code is LGPL 2.1 or later, which this project's GPLv3 permits. Files based on it say so.
@@ -37,7 +38,11 @@ N.I.N.A. and Polaris with the simulated motor.
 
 Done when ConformU has no errors on the real motor and N.I.N.A. completes an autofocus run.
 
-To find out in 1.5 and 1.6: speed in steps per second, how closely it stops at the target, whether it answers
+From Celestron's manual for the focus motor: positions count from 0 at the inward end, about 1,000 per turn of the knob.
+"Move To" always arrives moving outward: an inward move goes 500 steps too far and comes back. On an SE mount the
+motor may hit the base when the tube points straight up. By USB alone it needs a port that supplies 900 mA.
+
+To find out in 1.5 and 1.6: whether the motor makes that overshoot by itself or the programs ask for it, speed in steps per second, how closely it stops at the target, whether it answers
 while moving, and what the "finished" flag says after a stop.
 
 ## Part 2: mount
@@ -74,7 +79,44 @@ refused when the mount is not aligned; turning is limited so that the cables do 
 
 Done when N.I.N.A. can go to a target, centre it by plate solving and take a sequence without CPWI.
 
-## Part 3: guiding, only if it proves useful
+## Part 3: alignment from pictures, without the hand control
+The mount's motors know nothing about the sky. They take simple commands: report your angle, go to an angle, turn at
+this speed, stop. So far the hand control turns the sky into angles. In this part the driver does that itself, as
+CPWI and INDI's celestronaux driver do.
+
+**Cable.** Celestron's CPWI manual says that the mount can be reached through the focus motor's USB port when the
+focus motor is plugged into the mount's AUX port. An INDI user moved an AVX mount that way with no hand control
+attached. Then one USB cable serves both, and the hand control can stay in its box. If this fails on the 6SE, the
+hand control's USB cable can pass the same commands on; it would only have to be plugged in.
+
+**An evening with it**
+1. Set up the tripod level and the tube level, pointing roughly north, as for CPWI. Time comes from the computer, the
+   place from the setup page (entered once).
+2. Start the alignment. The mount goes to about four places in the sky, takes a picture at each and solves it.
+3. GoTo and tracking work. Every later sync by N.I.N.A. or Polaris, as when centring a target, improves the alignment.
+
+| Step | Work | Needs the telescope |
+|---|---|---|
+| 3.1 | `celestron-probe` reads the motors through the focus motor's cable, with the hand control unplugged too | yes, indoors is fine |
+| 3.2 | Commands for the motors over either cable; simulated motors on a mount that is neither level nor facing north | no |
+| 3.3 | Alignment model from one or more solved positions, rejecting ones that do not fit | no |
+| 3.4 | Tracking: turning speeds for both motors, corrected all the time from their angles | no |
+| 3.5 | Alignment by sync from N.I.N.A. and Polaris; ConformU | no |
+| 3.6 | Real motors: small moves, stop, tracking speeds | yes, indoors is fine |
+| 3.7 | One-button alignment with the guide camera; measure the angle between it and the main camera | yes, clear sky |
+
+What must be decided or found out:
+- **Who solves the pictures for the one-button alignment.** The SSAG has its own sky recognition, which would need no
+  extra program, but how to use it must be worked out under the stars. Otherwise ASTAP, which N.I.N.A. can use too.
+- **Losing the connection matters more.** Without the hand control nothing else corrects the tracking: the motors keep
+  their last speed. The driver must get the link back quickly, and stop the mount when it exits.
+- The altitude limits, cable protection and confirmed stops of part 2 stay. Before the first solved picture the
+  altitude is only known if the tube started level, so that is asked for.
+- Loosening a clutch or carrying the mount ends the alignment.
+
+Steps 2.5 and 2.6 are replaced by 3.6 and 3.7. The driver from 2.3 keeps its Alpaca side and its protections.
+
+## Part 4: guiding, only if it proves useful
 On an alt-azimuth mount the image rotates whatever the guiding does, so exposures stay at about 10 to 20 s.
 Guiding would mainly stop slow drift; N.I.N.A.'s centring between exposures may already be enough.
 
@@ -85,15 +127,19 @@ Guiding would mainly stop slow drift; N.I.N.A.'s centring between exposures may 
 - Programs ask for corrections in right ascension and declination. This mount moves in altitude and azimuth,
   so the driver must convert them for the part of the sky it points at.
 
-Decide after 2.6, from the drift measured between exposures.
+Decide after 3.7, from the drift measured between exposures.
 
 ## Order
-Part 1, then 2.1 at the next indoor session, then the rest of part 2. Part 3 is decided later.
+3.1 and 1.5 at the next indoor session, 3.2 to 3.5 without the telescope, then 1.6, 3.6 and 3.7. Part 4 is decided later.
 
 ## Sources
 - INDI: <https://github.com/indilib/indi/tree/master/drivers/focuser>, `drivers/telescope/celestrondriver.cpp`
 - Celestron's NexStar Communication Protocol 1.2: <https://s3.amazonaws.com/celestron-site-support-files/support_files/1154108406_nexstarcommprot.pdf>
+- CPWI manual, page 3 (USB through the focus motor) and pages 7 to 12 (alignment): <https://globes-and-maps.com/Produktdownloads/52295_2_Celestron-PWI-EN.pdf>
+- INDI's driver for the motors: <https://github.com/indilib/indi-3rdparty/tree/master/indi-celestronaux>
+- Moving an AVX through the focus motor: <https://forum.indilib.org/t/celestron-aux-driver-via-focus-motor-usb/12142>
 - NexStar AUX command set, A. Paquette, 2003: <https://www.astro.louisville.edu/software/xmtel/archive/xmtel-indi-6.0/xmtel-6.0l/support/nexstar/NexStar_AUX_commands_10.pdf>
 - 6SE firmware versions: <https://nexstarsite.com/Firmware/SE68Firmware.htm>
+- Focus motor manual: "Focus Motor for SCT & EdgeHD", model 94155, from Celestron's product page
 - Focus motor: <https://nexstarsite.com/Book2/Updates/CelestronFocusMotor.htm>
 - ASCOM focuser and telescope rules: <https://ascom-standards.org/newdocs/focuser.html>, <https://ascom-standards.org/newdocs/telescope.html>

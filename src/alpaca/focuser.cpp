@@ -121,7 +121,7 @@ void Focuser::poll() {
         if (raw == target_ || settled_ >= 2) moving_ = false;
     } else if (finished && ++offTarget_ >= 3) { // not at once: the flag may still be that of an earlier move
         moving_ = false;
-        fail("it stopped at " + std::to_string(high_ - raw) + " instead of " + std::to_string(high_ - target_));
+        fail("it stopped at " + std::to_string(raw - low_) + " instead of " + std::to_string(target_ - low_));
     } else if (std::abs(raw - target_) > startDistance_ + options_.wrongWay) {
         fail("it turned the wrong way, so it was stopped");
         stopping_ = hurry_ = true;
@@ -230,7 +230,7 @@ int Focuser::maxStep() const {
 int Focuser::position() const {
     std::lock_guard lock(mutex_);
     requireConnected();
-    return high_ - raw_;
+    return raw_ - low_;
 }
 
 std::string Focuser::firmware() const {
@@ -254,7 +254,7 @@ void Focuser::move(int position) {
         requireConnected();
         if (!link_) throw DeviceError(kDriverError, "the focus motor is not answering; trying to get it back");
         if (stopping_) throw DeviceError(kInvalidOperation, "the focus motor is still stopping");
-        raw = high_ - std::clamp(position, 0, high_ - low_);
+        raw = low_ + std::clamp(position, 0, high_ - low_);
         moveError_.clear();
         if (!moving_ && raw == raw_) return;
         moving_ = true; // before the command, so that nobody can see it as finished too early

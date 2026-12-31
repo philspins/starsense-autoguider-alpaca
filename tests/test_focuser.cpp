@@ -122,10 +122,10 @@ TEST_CASE("a move") {
     CHECK(rig.focuser->moving());
     CHECK(rig.still());
     CHECK(rig.focuser->position() == 25'000);
-    CHECK(rig.motor.position() == 16'000); // the motor counts the other way
+    CHECK(rig.motor.position() == 26'000);
     rig.focuser->move(24'995); // a very short one
     CHECK(rig.still());
-    CHECK(rig.motor.position() == 16'005);
+    CHECK(rig.motor.position() == 25'995);
     rig.focuser->move(24'995);
     CHECK_FALSE(rig.focuser->moving());
 }
@@ -135,10 +135,10 @@ TEST_CASE("moves stay inside the calibrated range") {
     rig.focuser->connect();
     rig.focuser->move(-500);
     CHECK(rig.still());
-    CHECK(rig.motor.position() == 41'000);
+    CHECK(rig.motor.position() == 1'000);
     rig.focuser->move(2'000'000'000);
     CHECK(eventually([&] { return !rig.focuser->moving(); }));
-    CHECK(rig.motor.position() == 1'000);
+    CHECK(rig.motor.position() == 41'000);
     CHECK(rig.focuser->position() == 40'000);
 }
 
@@ -152,6 +152,20 @@ TEST_CASE("a new target during a move") {
     CHECK(rig.focuser->position() == 20'500);
 }
 
+TEST_CASE("inward moves that go too far and come back are not mistaken for a fault") {
+    for (const int target : {19'980, 19'500, 15'000, 0}) {
+        CAPTURE(target);
+        Rig rig;
+        rig.motor.setLimits(1'000, 41'000);
+        rig.motor.set({.overshoot = 500});
+        rig.focuser->connect();
+        rig.focuser->move(target);
+        CHECK(rig.still()); // throws if the driver calls it a failure
+        CHECK_FALSE(rig.motor.moving());
+        CHECK(rig.focuser->position() == target);
+    }
+}
+
 TEST_CASE("stopping") {
     Rig rig;
     rig.focuser->connect();
@@ -163,7 +177,7 @@ TEST_CASE("stopping") {
     const auto at = rig.motor.position();
     std::this_thread::sleep_for(50ms);
     CHECK(rig.motor.position() == at);
-    CHECK(rig.focuser->position() == 41'000 - static_cast<int>(at));
+    CHECK(rig.focuser->position() == static_cast<int>(at) - 1'000);
     CHECK(rig.focuser->position() < 30'000);
 }
 
@@ -180,7 +194,7 @@ TEST_CASE("turning it with its own buttons is noticed") {
     Rig rig;
     rig.focuser->connect();
     rig.motor.turnTo(11'000);
-    CHECK(eventually([&] { return rig.focuser->position() == 30'000; }));
+    CHECK(eventually([&] { return rig.focuser->position() == 10'000; }));
 }
 }
 
@@ -256,7 +270,7 @@ TEST_CASE("a move that is carried out but never confirmed is stopped") {
     rig.motor.set({});
     CHECK(eventually([&] { return !rig.motor.moving(); }, 1));
     CHECK(rig.still());
-    CHECK(rig.motor.position() > 1'000); // before it got there
+    CHECK(rig.motor.position() < 41'000); // before it got there
 }
 
 TEST_CASE("a stop asked for while the motor is lost is carried out when it is back") {
@@ -269,7 +283,7 @@ TEST_CASE("a stop asked for while the motor is lost is carried out when it is ba
     rig.motor.set({});
     CHECK(rig.still());
     CHECK_FALSE(rig.motor.moving());
-    CHECK(rig.motor.position() > 1'000);
+    CHECK(rig.motor.position() < 41'000);
 }
 
 TEST_CASE("a cable that comes loose for a moment does not end the session") {

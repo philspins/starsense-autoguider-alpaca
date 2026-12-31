@@ -1,7 +1,8 @@
-// Reads what the mount's hand control and the focus motor report about themselves. Moves and changes nothing.
+// Reads what the mount and the focus motor report about themselves, over both USB cables. Moves and changes nothing.
 #include "alpaca/focuser.hpp"
 #include "alpaca/telescope.hpp"
 #include "celestron/hand_control.hpp"
+#include "celestron/packet.hpp"
 #include "sim/focus_motor.hpp"
 #include "sim/mount.hpp"
 
@@ -60,6 +61,24 @@ void readMount(std::unique_ptr<ByteStream> stream) {
     });
 }
 
+// The focus motor's USB cable also reaches the mount's motors, if the motor is plugged into the mount's AUX port.
+void readMotors(std::unique_ptr<ByteStream> stream) {
+    AuxLink link(std::move(stream), std::chrono::milliseconds(1'000), 3);
+    for (const auto d : {Device::Azimuth, Device::Altitude}) {
+        const bool azimuth = d == Device::Azimuth;
+        line(azimuth ? "azimuth motor version" : "altitude motor version", [&] {
+            const auto b = link.send(d, Command::GetVersion, {}, 2);
+            return text({b[0], b[1]});
+        });
+        line(azimuth ? "azimuth motor angle" : "altitude motor angle", [&] {
+            const auto b = link.send(d, Command::GetPosition, {}, 3);
+            char s[32];
+            std::snprintf(s, sizeof s, "%.3f degrees", (b[0] << 16 | b[1] << 8 | b[2]) / 16777216.0 * 360);
+            return std::string(s);
+        });
+    }
+}
+
 void readFocuser(alpaca::FocuserOptions o) {
     alpaca::Focuser f(std::move(o));
     f.connect();
@@ -80,7 +99,7 @@ int main(int argc, char** argv) {
         else if (a == "--focuser-port" && i + 1 < argc) focuserPort = argv[++i];
         else {
             std::cerr << "usage: celestron-probe [--simulate] [--mount-port P] [--focuser-port P]\n"
-                         "Reads the hand control and the focus motor. Moves nothing. Close CPWI first.\n";
+                         "Reads the mount and the focus motor. Moves nothing. Close CPWI first.\n";
             return 2;
         }
     }
@@ -96,7 +115,10 @@ int main(int argc, char** argv) {
     };
     sim::Mount mount({});
     sim::FocusMotor motor(1'000, 41'000, 21'000, 4'000);
-    section(simulate ? "Mount (simulated)" : "Mount", [&] {
+    section(simulate ? "Mount through the focus motor's cable (simulated)" : "Mount through the focus motor's cable", [&] {
+        readMotors(simulate ? motor.open() : alpaca::openFocuserPort(focuserPort));
+    });
+    section(simulate ? "Mount through the hand control (simulated)" : "Mount through the hand control", [&] {
         readMount(simulate ? mount.open() : alpaca::openMountPort(mountPort));
     });
     section(simulate ? "Focus motor (simulated)" : "Focus motor", [&] {

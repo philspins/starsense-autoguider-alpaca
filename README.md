@@ -45,7 +45,7 @@ On Windows it can start by itself at sign-in, without a window (run this again a
 
 ## Focus motor (not yet tried on a real one)
 The same program offers a "Celestron Focus Motor" focuser, for the Celestron focus motor on its own USB cable.
-The motor must have been calibrated once with the hand control, CPWI or Celestron's Focuser Utility; close
+Positions match those in CPWI and on the hand control. The motor must have been calibrated once with the hand control, CPWI or Celestron's Focuser Utility; close
 those programs before connecting. So far it has passed its tests and ConformU with a simulated motor only.
 To try it without the hardware:
 
@@ -55,11 +55,14 @@ To try it without the hardware:
 It also offers a "NexStar SE Mount" telescope, for a NexStar 6SE or 8SE without a wedge, over the hand control's
 USB cable. So far it has passed its tests and ConformU's conformance check with a simulated mount only.
 
+This version still needs the mount to be aligned on its hand control. The next one will not: it will align from
+plate-solved pictures, see the [plan](docs/mount-and-focuser-plan.md).
+
 Align the mount on its hand control and close CPWI, then connect. It offers position, tracking, GoTo, sync, stop
 and arrow-button moves of up to 1° per second. Protections, some of which are on the setup page:
 
 - GoTos and moves stay between altitudes of 5° and 60°, and tracking is switched off when it leads beyond them.
-  Set the highest altitude that your camera allows without touching the mount.
+  Set the highest altitude at which neither the camera nor the focus motor touches the mount.
 - After a full turn in one direction since connecting, turning further that way is refused, to protect the cables.
   Only this program's own count is known: check the cables before connecting.
 - GoTos started on the hand control are not limited.

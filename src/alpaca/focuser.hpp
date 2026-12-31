@@ -35,8 +35,8 @@ struct FocuserOptions {
     std::function<void(const std::string&)> log; // rare events only; called from several threads
 };
 
-// Positions count from 0 to maxStep(), the range found by the motor's own calibration, in the direction INDI uses:
-// 0 is the "inside focus" end. The motor itself counts the other way.
+// Positions count from 0 to maxStep(), the range found by the motor's own calibration, in the motor's own direction, so
+// that they match CPWI and the hand control: 0 is the inward end, with the mirror at the back. INDI counts the other way.
 class Focuser {
 public:
     explicit Focuser(FocuserOptions options);

@@ -6,6 +6,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 namespace celestron::sim {
 
@@ -21,6 +22,7 @@ public:
         bool stuck = false;   // accept moves, but do not turn
         bool backwards = false; // turn the wrong way
         bool unplugged = false;
+        int overshoot = 0;    // not a fault: Celestron's manual says that inward moves go 500 steps too far, then come back
     };
 
     FocusMotor(std::uint32_t low, std::uint32_t high, std::uint32_t position, double stepsPerSecond);
@@ -41,7 +43,9 @@ private:
     mutable double position_;
     mutable std::chrono::steady_clock::time_point last_;
     mutable bool moving_ = false;
-    std::uint32_t low_, high_, target_;
+    std::uint32_t low_, high_;
+    mutable std::uint32_t target_;
+    mutable std::optional<std::uint32_t> returnTo_; // after an overshoot
     double speed_;
     Faults faults_;
     int counts_[256] = {};
