@@ -39,6 +39,10 @@ length of 120 mm. PHD2's own gain setting has no effect on this camera: use the 
   "Overlapping frames" takes about 1 s, but a frame may include light from before the request.
 - Only programs on this computer can connect. `--lan` allows others in your network; Alpaca has no password.
 
+On Windows it can start by itself at sign-in, without a window (run this again after each build; `-Off` undoes it):
+
+    powershell -ExecutionPolicy Bypass -File tools\autostart.ps1
+
 ## Take frames without Alpaca
 With the SSAG connected as above:
 

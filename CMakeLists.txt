@@ -39,6 +39,16 @@ target_compile_definitions(ssag_alpaca PRIVATE SSAG_ALPACA_VERSION="${PROJECT_VE
 
 add_executable(ssag-alpaca apps/ssag_alpaca.cpp)
 target_link_libraries(ssag-alpaca PRIVATE ssag_alpaca)
+if(WIN32)
+  # The same program without a window, for starting with Windows: see tools/autostart.ps1.
+  add_executable(ssag-alpaca-background apps/ssag_alpaca.cpp)
+  target_link_libraries(ssag-alpaca-background PRIVATE ssag_alpaca)
+  if(MSVC)
+    target_link_options(ssag-alpaca-background PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
+  else()
+    target_link_options(ssag-alpaca-background PRIVATE -mwindows)
+  endif()
+endif()
 add_executable(ssag-capture apps/ssag_capture.cpp)
 target_link_libraries(ssag-capture PRIVATE ssag)
 add_executable(ssag-simulator apps/ssag_simulator.cpp)

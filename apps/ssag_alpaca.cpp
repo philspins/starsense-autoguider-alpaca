@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
@@ -28,6 +29,7 @@ const char* const kUsage =
     "  --port N        Alpaca port (default 11121)\n"
     "  --lan           also accept programs on other computers in your network\n"
     "  --log           print every request\n"
+    "  --output F      write messages to this file instead of the screen, replacing it\n"
     "  --ssag-host H   default 169.254.54.1\n"
     "  --ssag-port N   default 80 (the simulator uses 8054)\n"
     "  --settings F    settings file (default: in your user settings folder)\n";
@@ -90,6 +92,11 @@ int main(int argc, char** argv) {
             if (a == "--port") server.port = std::stoi(value());
             else if (a == "--lan") lan = true;
             else if (a == "--log") log = true;
+            else if (a == "--output") {
+                // Both streams, so that error messages are not lost when there is no window.
+                const std::string file = value();
+                if (!std::freopen(file.c_str(), "w", stdout) || !std::freopen(file.c_str(), "a", stderr)) throw std::invalid_argument(file);
+            }
             else if (a == "--ssag-host") camera.ssag.host = value();
             else if (a == "--ssag-port") camera.ssag.port = std::stoi(value());
             else if (a == "--settings") settingsFile = value();
