@@ -30,7 +30,8 @@ add_library(ssag STATIC src/ssag/mqtt.cpp src/ssag/fits.cpp src/ssag/client.cpp)
 target_include_directories(ssag PUBLIC src)
 target_link_libraries(ssag PUBLIC ixwebsocket nlohmann_json::nlohmann_json Threads::Threads)
 
-add_library(celestron STATIC src/celestron/serial.cpp src/celestron/packet.cpp src/sim/focus_motor.cpp)
+add_library(celestron STATIC src/celestron/serial.cpp src/celestron/packet.cpp src/celestron/sky.cpp
+  src/celestron/hand_control.cpp src/sim/focus_motor.cpp src/sim/mount.cpp)
 target_include_directories(celestron PUBLIC src)
 target_link_libraries(celestron PUBLIC Threads::Threads)
 if(WIN32)
@@ -59,6 +60,8 @@ if(WIN32)
 endif()
 add_executable(ssag-capture apps/ssag_capture.cpp)
 target_link_libraries(ssag-capture PRIVATE ssag)
+add_executable(celestron-probe apps/celestron_probe.cpp)
+target_link_libraries(celestron-probe PRIVATE ssag_alpaca)
 add_executable(ssag-simulator apps/ssag_simulator.cpp)
 target_link_libraries(ssag-simulator PRIVATE ssag_sim)
 
@@ -67,13 +70,14 @@ if(BUILD_TESTING)
   FetchContent_Declare(doctest GIT_REPOSITORY https://github.com/doctest/doctest GIT_TAG v2.5.3 GIT_SHALLOW TRUE)
   set(DOCTEST_WITH_TESTS OFF CACHE INTERNAL "")
   FetchContent_MakeAvailable(doctest)
-  add_executable(ssag-tests tests/main.cpp tests/test_mqtt.cpp tests/test_fits.cpp tests/test_client.cpp tests/test_alpaca.cpp tests/test_focuser.cpp)
+  add_executable(ssag-tests tests/main.cpp tests/test_mqtt.cpp tests/test_fits.cpp tests/test_client.cpp tests/test_alpaca.cpp tests/test_focuser.cpp tests/test_mount.cpp)
   target_link_libraries(ssag-tests PRIVATE ssag_sim ssag_alpaca doctest::doctest)
   target_compile_definitions(ssag-tests PRIVATE SAMPLE_FITS="${CMAKE_SOURCE_DIR}/samples/flat-20ms-gain0.fits")
   # One CTest entry per suite, so "ctest -j" runs them side by side.
   foreach(suite mqtt fits client-basic client-connect client-gain client-settings client-timing client-faults
                 alpaca-image alpaca-api alpaca-exposure alpaca-link
-                focuser-packets focuser-moves focuser-faults focuser-api)
+                focuser-packets focuser-moves focuser-faults focuser-api
+                mount-sky mount-commands mount-moves mount-faults)
     add_test(NAME ${suite} COMMAND ssag-tests --test-suite=${suite} --no-skipped-summary)
     set_tests_properties(${suite} PROPERTIES TIMEOUT 60
       FAIL_REGULAR_EXPRESSION "test cases: +0 ") # a misspelled suite runs nothing and would pass

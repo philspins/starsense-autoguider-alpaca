@@ -51,7 +51,8 @@ To try it without the hardware:
 
     build/Release/ssag-alpaca --simulate-focuser --port 11122 --settings build/simulated.json
 
-The next steps, and the mount, are in [docs/mount-and-focuser-plan.md](docs/mount-and-focuser-plan.md).
+`celestron-probe` reads what the focus motor and the mount's hand control report, without moving anything
+(`--simulate` to try it without them). The next steps, and the mount, are in [docs/mount-and-focuser-plan.md](docs/mount-and-focuser-plan.md).
 
 ## Take frames without Alpaca
 With the SSAG connected as above:

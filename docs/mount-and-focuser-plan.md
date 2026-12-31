@@ -50,6 +50,18 @@ while moving, and what the "finished" flag says after a stop.
 | 2.5 | Real mount: small moves with a hand on the power switch, stop, then GoTo | yes, indoors is fine |
 | 2.6 | GoTo and plate-solved centring on stars | yes, clear sky |
 
+Status on 30 December 2026: 2.2 is done (`src/sim/mount.*`), with the hand control's commands
+(`src/celestron/hand_control.*`). The program for 2.1, `celestron-probe`, is ready; it reads the mount and the
+focus motor, and moves nothing. The simulator guesses what Celestron's document leaves open: the arrow-button
+speeds, that a refused GoTo is answered like an accepted one, and how a move upsets the tracking.
+
+For the driver (2.3), from Celestron's document:
+- Answers can take 3.5 s, so programs must be served from remembered values, as with the focus motor.
+- Cancelling a GoTo does not stop a slow move, so a stop must do both.
+- With alt-azimuth tracking on, slow moves upset the tracking. Switch it off, move, and switch it on again.
+- Sync needs hand control version 4.10 or later.
+- The hand control's USB chip is a common one, so the port is only chosen by itself if there is exactly one.
+
 Extra limits for the mount: a highest altitude, so that the camera cannot hit the base near the zenith; a GoTo is
 refused when the mount is not aligned; turning is limited so that the cables do not wind up.
 
@@ -61,7 +73,8 @@ Guiding would mainly stop slow drift; N.I.N.A.'s centring between exposures may 
 
 - The mount's built-in guide pulses need motor firmware 6.12 or later (INDI's rule). The versions listed for the
   6SE are 5.12 and 5.14, so they are probably missing. Step 2.1 settles this.
-- Without them, a correction is a short move at the slowest speed. How precise that is must be measured.
+- Without them, a correction is a short move at the slowest speed. Celestron's document says that such moves
+  conflict with alt-azimuth tracking, so this may not work well. It must be measured.
 - Programs ask for corrections in right ascension and declination. This mount moves in altitude and azimuth,
   so the driver must convert them for the part of the sky it points at.
 
@@ -72,6 +85,7 @@ Part 1, then 2.1 at the next indoor session, then the rest of part 2. Part 3 is 
 
 ## Sources
 - INDI: <https://github.com/indilib/indi/tree/master/drivers/focuser>, `drivers/telescope/celestrondriver.cpp`
+- Celestron's NexStar Communication Protocol 1.2: <https://s3.amazonaws.com/celestron-site-support-files/support_files/1154108406_nexstarcommprot.pdf>
 - NexStar AUX command set, A. Paquette, 2003: <https://www.astro.louisville.edu/software/xmtel/archive/xmtel-indi-6.0/xmtel-6.0l/support/nexstar/NexStar_AUX_commands_10.pdf>
 - 6SE firmware versions: <https://nexstarsite.com/Firmware/SE68Firmware.htm>
 - Focus motor: <https://nexstarsite.com/Book2/Updates/CelestronFocusMotor.htm>
