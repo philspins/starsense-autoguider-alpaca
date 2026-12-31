@@ -1,6 +1,7 @@
 // The focus motor's Alpaca methods and setup page.
 #include "alpaca/device.hpp"
 #include "alpaca/focuser.hpp"
+#include "alpaca/page.hpp"
 
 namespace alpaca {
 
@@ -10,9 +11,10 @@ DeviceApi focuserApi(Focuser& focuser, std::string uniqueId) {
     DeviceApi api;
     api.type = "focuser";
     api.name = "Celestron Focus Motor";
+    api.label = "Focus motor";
     api.uniqueId = std::move(uniqueId);
     addCommonMethods(api, focuser, "Celestron focus motor (USB)",
-                     "Celestron focus motor driver " SSAG_ALPACA_VERSION ", part of the StarSense Autoguider Alpaca bridge. Not made by Celestron.", SSAG_ALPACA_VERSION);
+                     "Celestron focus motor driver " SSAG_ALPACA_VERSION ", part of " + kAppName + ". Not made by Celestron.", SSAG_ALPACA_VERSION);
     auto& gets = api.gets;
     auto& puts = api.puts;
     const auto online = [&focuser] { focuser.maxStep(); }; // throws if it is not connected
@@ -43,15 +45,26 @@ DeviceApi focuserApi(Focuser& focuser, std::string uniqueId) {
     puts["move"] = [&focuser](const Parameters& p) { focuser.move(p.number<int>("Position")); return json(); };
     puts["halt"] = [&focuser](const Parameters&) { focuser.halt(); return json(); };
 
-    api.setup = [&focuser](const std::string*, const std::string&) {
-        std::string s = "<h1>Focus motor</h1>";
+    api.summary = [&focuser] { return (focuser.moving() ? "moving, at " : "at ") + page::steps(focuser.position()) + " of " + page::steps(focuser.maxStep()) + " steps"; };
+    api.setup = [&focuser, name = api.name](const std::string*, const std::string&) {
+        std::string s;
         try {
-            s += "<p>Position " + std::to_string(focuser.position()) + " of " + std::to_string(focuser.maxStep()) + " steps. Firmware " + focuser.firmware() + ".</p>";
+            const int position = focuser.position(), most = focuser.maxStep(); // throw if it is not connected
+            std::string problem;
+            bool moving = false;
+            try {
+                moving = focuser.moving();
+            } catch (const DeviceError& e) {
+                problem = page::bad(e.what());
+            }
+            s = page::state(moving ? "moving" : "standing still", true) + problem + page::travelScale(position, most) +
+                page::readings({{"Position", page::steps(position)}, {"Whole range", page::steps(most) + " steps"}, {"Firmware", page::escape(focuser.firmware())}});
         } catch (const DeviceError& e) {
-            s += "<p>" + std::string(e.what()) + ".</p>";
+            s = page::state(e.what(), false);
         }
-        return s + "<p>There is nothing to set. It needs its own USB cable, and must have been calibrated once with the hand control, "
-                   "CPWI or Celestron's Focuser Utility. Close those programs before connecting it here.</p>";
+        return "<h1>" + name + "</h1>" + page::live("state", s) +
+               "<section><h2>Before you connect it</h2><p>It needs its own USB cable. It must have been calibrated once, with CPWI, Celestron's Focuser Utility "
+               "or a hand control; it remembers that. Close those programs first.</p><p>There is nothing to set here.</p></section>";
     };
     return api;
 }

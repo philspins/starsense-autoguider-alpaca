@@ -1,18 +1,29 @@
-# Starts the camera program with Windows, without a window, for the current user only.
+# Starts Celestron Alpaca with Windows, without a window, for the current user only.
 #   powershell -ExecutionPolicy Bypass -File tools\autostart.ps1          turn on, or update after a build
 #   powershell -ExecutionPolicy Bypass -File tools\autostart.ps1 -Off     turn off
 # It can also be switched off in Task Manager, under Startup apps.
 param([switch]$Off, [string]$Build = (Join-Path $PSScriptRoot '..\build\Release'))
 $ErrorActionPreference = 'Stop'
-$name = 'ssag-alpaca-background'
-$folder = Join-Path $env:LOCALAPPDATA 'ssag-alpaca'
+$startup = [Environment]::GetFolderPath('Startup')
+$name = 'celestron-alpaca-background'
+$folder = Join-Path $env:LOCALAPPDATA 'celestron-alpaca'
 $exe = Join-Path $folder "$name.exe"
 $log = Join-Path $folder 'messages.txt'
-$shortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'StarSense Autoguider camera.lnk'
+$shortcut = Join-Path $startup 'Celestron Alpaca.lnk'
 $source = Join-Path $Build "$name.exe"
+# What it was called at first.
+$oldName = 'ssag-alpaca-background'
+$oldFolder = Join-Path $env:LOCALAPPDATA 'ssag-alpaca'
+$oldShortcut = Join-Path $startup 'StarSense Autoguider camera.lnk'
+$oldFiles = $oldShortcut, (Join-Path $oldFolder "$oldName.exe"), (Join-Path $oldFolder 'messages.txt')
 if (-not $Off -and -not (Test-Path $source)) { throw "Build the project first: $source was not found." }
 
-$running = Get-Process $name -ErrorAction SilentlyContinue
+function Remove-Files($files) {
+    foreach ($file in $files) { if (Test-Path $file) { Remove-Item $file } }
+    if ((Test-Path $oldFolder) -and -not (Get-ChildItem $oldFolder -Force)) { Remove-Item $oldFolder }
+}
+
+$running = Get-Process $name, $oldName -ErrorAction SilentlyContinue
 if ($running) {
     # Disconnecting first stops the mount and the focus motor, and puts the autoguider's own settings back.
     foreach ($device in 'telescope', 'focuser', 'camera') {
@@ -22,8 +33,8 @@ if ($running) {
     $running | Wait-Process -Timeout 10
 }
 if ($Off) {
-    foreach ($file in $shortcut, $exe, $log) { if (Test-Path $file) { Remove-Item $file } }
-    'The camera program no longer starts with Windows. Its settings were kept.'
+    Remove-Files ($oldFiles + $shortcut + $exe + $log)
+    'Celestron Alpaca no longer starts with Windows. Its settings were kept.'
     return
 }
 New-Item -ItemType Directory -Force $folder | Out-Null
@@ -32,9 +43,10 @@ $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
 $link.TargetPath = $exe
 $link.Arguments = "--output `"$log`""
 $link.WorkingDirectory = $folder
-$link.Description = 'Presents the StarSense Autoguider as an Alpaca camera'
+$link.Description = 'Offers Celestron devices to astronomy programs through ASCOM Alpaca'
 $link.Save()
 Start-Process $shortcut
 Start-Sleep 2
 if (-not (Get-Process $name -ErrorAction SilentlyContinue)) { throw "It did not keep running: $(Get-Content $log -Raw)" }
-"The camera program is running and will start with Windows. Its messages are in $log"
+Remove-Files $oldFiles
+"Celestron Alpaca is running and will start with Windows. Its messages are in $log"

@@ -355,7 +355,7 @@ TEST_CASE("the focuser over Alpaca") {
     CHECK(server.handle("PUT", "/api/v1/focuser/0/move", "Position=1.5", "").status == 400);
     CHECK(server.handle("GET", "/api/v1/focuser/0/imagearray", "", "").status == 400);
     CHECK(server.handle("GET", "/api/v1/camera/0/name", "", "").status == 400);
-    CHECK(server.handle("GET", "/setup/v1/focuser/0/setup", "", "").body.find("Position 21000 of 40000") != std::string::npos);
-    CHECK(server.handle("GET", "/setup", "", "").body.find("Celestron Focus Motor</a>: connected") != std::string::npos);
+    CHECK(server.handle("GET", "/setup/v1/focuser/0/setup", "", "").body.find("Position 21,000 of 40,000 steps") != std::string::npos);
+    CHECK(server.handle("GET", "/setup", "", "").body.find("At 21,000 of 40,000 steps.") != std::string::npos);
 }
 }

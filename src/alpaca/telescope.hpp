@@ -26,7 +26,9 @@ std::unique_ptr<celestron::MotorLink> reachMotors(celestron::AuxPort& focusMotor
 
 struct Limits {
     double lowest = 5, highest = 60; // altitude in degrees. A camera may hit the base when the tube points high.
-    bool sensible() const { return lowest >= -10 && highest <= 90 && lowest + 10 <= highest; }
+    double rotation = 270;           // degrees that it may turn either way from where it was switched on, for the cables
+    // Below 180 some directions could not be reached at all.
+    bool sensible() const { return lowest >= -10 && highest <= 90 && lowest + 10 <= highest && rotation >= 180 && rotation <= 360; }
 };
 
 struct TelescopeOptions {
@@ -43,7 +45,6 @@ struct TelescopeOptions {
     std::chrono::milliseconds stall{10'000};     // a GoTo that has not moved for this long is stuck
     std::chrono::milliseconds stopWait{5'000};   // for a stop to be confirmed before the next move, or when disconnecting
     std::chrono::milliseconds settle{2'000};     // before a picture is taken for the alignment
-    double cable = 270;                          // degrees that the cables may be wound up, either way
     double turned = 0;                           // how far the cables were wound up when the program last ran
     std::function<void(double)> onTurned;        // to be remembered for the next time
     std::function<void(const std::string&)> log; // rare events only; called from several threads
@@ -92,6 +93,7 @@ public:
     bool aligning() const;
     void startOver();                         // forget the alignment: the tube is level and points roughly north now
     std::string alignment() const;            // in words
+    bool aligned() const;                     // at least one solved picture: directions are true, not assumed
 
     // Set by clients before "slew to target" and "sync to target", and by every GoTo and sync.
     void setTargetRa(double hours);
@@ -107,6 +109,7 @@ public:
     double turned() const;                    // degrees of azimuth since the beginning: how far cables are wound
     std::string notice() const;               // the last thing that went wrong, or empty
     std::string firmware() const;
+    bool ownCordwrap() const;                 // the mount's own is on, which can lead GoTos the wrong way round
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -150,7 +153,7 @@ private:
 
     mutable std::mutex mutex_;                // everything below
     std::condition_variable_any wake_, changed_;
-    bool connected_ = false, hurry_ = false;
+    bool connected_ = false, hurry_ = false, ownCordwrap_ = false;
     std::string lostWhy_, firmware_, error_, notice_;
     std::optional<Clock::time_point> lostSince_;
     Limits limits_;

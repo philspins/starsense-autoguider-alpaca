@@ -1,4 +1,4 @@
-# Celestron devices for ASCOM Alpaca
+# Celestron Alpaca
 One small background program that lets N.I.N.A. and other astronomy programs use these devices directly, without
 CPWI, without a hand control and without changing any firmware:
 
@@ -41,7 +41,7 @@ connected and you want that one, name its port with `--mount-port`.
 ## Run it
 Close CPWI, then run this and leave it open:
 
-    build/Release/ssag-alpaca
+    build/Release/celestron-alpaca
 
 On Windows it can start by itself at sign-in, without a window (run this again after each build; `-Off` undoes it):
 
@@ -53,7 +53,7 @@ connect. `--lan` allows others in your network; Alpaca has no password.
 
 To try the focus motor and the mount without the hardware, run this and open <http://127.0.0.1:11122/setup>:
 
-    build/Release/ssag-alpaca --simulate-mount --simulate-focuser --port 11122 --settings build/simulated.json
+    build/Release/celestron-alpaca --simulate-mount --simulate-focuser --port 11122 --settings build/simulated.json
 
 ## StarSense Autoguider as a camera
 On Windows, install Celestron's SSAG driver first. Close the SSAG's web page and stop its own guiding, because they
@@ -83,7 +83,9 @@ It must have been calibrated once, with CPWI, Celestron's Focuser Utility or a h
   backlash method "Overshoot" with 500 steps inward and 0 outward. This is how Celestron's manual describes "Move To".
 
 ## Mount
-It aligns from plate-solved pictures and steers both motors itself.
+It aligns from plate-solved pictures and steers both motors itself. The mount only knows how far it has turned since it
+was switched on, not where north is. So the setup page shows this rotation, and a compass that starts with the first
+solved picture.
 
 **An evening with it**
 1. Once only: enter your location and the highest safe altitude on the mount's [setup page](http://127.0.0.1:11121/setup).
@@ -98,8 +100,11 @@ It offers position, tracking, GoTo, sync, stop and arrow-button moves of up to 1
 
 - GoTos and moves stay between altitudes of 5° and 60°, and tracking is switched off when it leads beyond them.
   Set the highest altitude at which neither the camera nor the focus motor touches the mount.
-- It turns at most 270° to either side of where it was switched on, to protect the cables, and unwinds
-  them by itself on the way to a target. Turning the mount by hand is not counted.
+- Like Celestron's cordwrap prevention, but always on: it turns at most 270° to either side of where it was switched
+  on, and unwinds by itself on the way to a target. Tracking may go 60° further before it is switched off. The limit can
+  be set to 180° to 360°. Turning the mount by hand is not counted, and neither are cables already wound up at switch-on.
+- When connecting, it checks whether the mount's own cordwrap prevention is on, because the two can get in each other's
+  way. If so, the setup page says how to switch it off.
 - Disconnecting stops the mount, tracking included. If the USB cable comes loose, the motors keep their last speed
   until it is back. After a minute it gives up: then switch the mount off.
 
@@ -110,7 +115,7 @@ Polaris gives up on a GoTo after 60 seconds.
 - `celestron-probe` reads what the focus motor and the mount report, without moving anything.
 - `ssag-capture` takes pictures without Alpaca: `build/Release/ssag-capture --exposure 1 --gain 10 --count 5 --out captures`
 - `ssag-simulator` is a simulated SSAG. Run it in another window and add `--host 127.0.0.1 --port 8054` to
-  `ssag-capture`, or `--ssag-host 127.0.0.1 --ssag-port 8054` to `ssag-alpaca`.
+  `ssag-capture`, or `--ssag-host 127.0.0.1 --ssag-port 8054` to `celestron-alpaca`.
 
 What was measured on the real devices, and the next steps, are in
 [docs/mount-and-focuser-plan.md](docs/mount-and-focuser-plan.md).

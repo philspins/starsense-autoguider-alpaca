@@ -1,4 +1,5 @@
 #include "alpaca/server.hpp"
+#include "alpaca/page.hpp"
 
 #include <ixwebsocket/IXHttpServer.h>
 #include <ixwebsocket/IXNetSystem.h>
@@ -53,12 +54,6 @@ bool portIsFree([[maybe_unused]] const std::string& host, [[maybe_unused]] int p
 #endif
 }
 
-std::string page(const std::string& body) {
-    return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">"
-           "<title>StarSense Autoguider camera</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:38rem;margin:2rem auto;padding:0 1rem;"
-           "background:#16181d;color:#e4e4e4}a{color:#ff9d6b}input,button{font:inherit;padding:.3rem .6rem}</style></head><body>" + body + "</body></html>";
-}
-
 } // namespace
 
 struct Server::Impl {
@@ -106,7 +101,7 @@ struct Server::Impl {
         json v;
         if (path == "/management/apiversions") v = json::array({1});
         else if (path == "/management/v1/description")
-            v = {{"ServerName", "StarSense Autoguider Alpaca bridge"}, {"Manufacturer", "Independent open-source project"},
+            v = {{"ServerName", kAppName}, {"Manufacturer", "Independent open-source project"},
                  {"ManufacturerVersion", SSAG_ALPACA_VERSION}, {"Location", ""}};
         else if (path == "/management/v1/configureddevices")
             for (v = json::array(); const auto& d : devices) {
@@ -120,11 +115,27 @@ struct Server::Impl {
 
     Reply frontPage() {
         std::string list;
-        for (const auto& d : devices)
-            list += "<li><a href=\"" + setupAddress(d) + "\">" + d.name + "</a>: " + (d.connected() ? "connected" : "not connected") + "</li>";
-        return html("<h1>StarSense Autoguider bridge</h1><p>Version " SSAG_ALPACA_VERSION ", an independent open-source project.</p><ul>" + list + "</ul>");
+        for (const auto& d : devices) {
+            const bool on = d.connected();
+            std::string doing;
+            try {
+                if (on && d.summary) doing = page::sentence(d.summary());
+            } catch (const DeviceError& e) {
+                doing = page::sentence(e.what());
+            }
+            list += "<li><a href=\"" + setupAddress(d) + "\"><span class=\"name\">" + d.name + "</span><span class=\"state" + (on ? " on\">Connected" : "\">Not connected") + "</span>" +
+                    (doing.empty() ? "" : "<span class=\"hint\">" + doing + "</span>") + "</a></li>";
+        }
+        return html(page::whole(kAppName, {}, "", "<h1>" + kAppName + "</h1><p class=\"lead\">Celestron devices for N.I.N.A., PHD2 and other astronomy programs.</p>" +
+                                                      page::live("devices", "<ul class=\"devices\">" + list + "</ul>") +
+                                                      "<p>To use a device, choose it by this name in your astronomy program and connect it there. Open one here for its settings.</p>"));
     }
-    static Reply html(const std::string& body) { return {200, "text/html; charset=utf-8", page(body)}; }
+    Reply devicePage(const DeviceApi& device, const std::string& body) {
+        std::vector<page::Link> links;
+        for (const auto& d : devices) links.push_back({setupAddress(d), d.label});
+        return html(page::whole(device.label + " | " + kAppName, links, setupAddress(device), body));
+    }
+    static Reply html(std::string text) { return {200, "text/html; charset=utf-8", std::move(text)}; }
 
     Reply route(const std::string& method, const std::string& target, const std::string& body, const std::string& accept) {
         const auto q = target.find('?');
@@ -132,7 +143,7 @@ struct Server::Impl {
         const auto query = q == std::string::npos ? std::string() : target.substr(q + 1);
         if (method == "GET" || method == "POST")
             for (const auto& d : devices)
-                if (path == setupAddress(d)) return html(d.setup(method == "POST" ? &body : nullptr, path) + "<p><a href=\"/setup\">Back</a></p>");
+                if (path == setupAddress(d)) return devicePage(d, d.setup(method == "POST" ? &body : nullptr, path));
         if (method == "GET" && (path == "/" || path == "/setup")) return frontPage();
         if (method != "GET" && method != "PUT") throw BadRequest("only GET and PUT are supported");
         const Parameters p(method == "GET" ? query : body, method == "PUT");

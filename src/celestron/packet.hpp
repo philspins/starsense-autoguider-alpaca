@@ -22,6 +22,7 @@ enum class Command : std::uint8_t {
     GotoSlow = 0x17,
     MovePositive = 0x24, // 1 byte: speed 0 to 9, 0 stops
     MoveNegative = 0x25,
+    PollCordwrap = 0x3B, // azimuth only: returns 0xFF if the mount's own cordwrap prevention is on
     FocuserLimits = 0x2C, // returns 2 x 4 bytes, set by calibration
     GetVersion = 0xFE,   // returns 2 or 4 bytes
 };

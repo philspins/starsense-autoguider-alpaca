@@ -31,6 +31,8 @@ void Motors::goTo(Axis a, double angle, bool fast) {
     link_->send(device(a), fast ? Command::GotoFast : Command::GotoSlow, three(static_cast<std::uint32_t>(std::llround(wrap(angle, 360) / 360 * 16777216.0) & 0xFFFFFF)));
 }
 
+bool Motors::cordwrap() { return link_->send(Device::Azimuth, Command::PollCordwrap, {}, 1)[0] == 0xFF; }
+
 bool Motors::finished(Axis a) { return link_->send(device(a), Command::SlewDone, {}, 1)[0] == 0xFF; }
 
 void Motors::turn(Axis a, double speed) {

@@ -88,12 +88,14 @@ struct DeviceApi {
     using Put = std::function<nlohmann::json(const Parameters&)>; // null when there is no value to return
     std::string type; // as it appears in addresses: "camera"
     std::string name;
+    std::string label; // on the setup pages: "Mount"
     std::string uniqueId; // must stay the same between runs
     std::map<std::string, Get> gets;
     std::map<std::string, Put> puts;
     std::map<std::string, Put> queries; // GET methods with parameters of their own
     std::function<std::shared_ptr<const Image>()> image;     // cameras only
     std::function<bool()> connected;
+    std::function<std::string()> summary; // what it is doing, for the front page. Only asked while connected; may throw.
     // The body of its setup page. The form's content is null when the page is only being opened.
     std::function<std::string(const std::string* form, const std::string& address)> setup;
 };

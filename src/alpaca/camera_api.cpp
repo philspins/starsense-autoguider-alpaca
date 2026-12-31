@@ -1,6 +1,7 @@
 // The camera's Alpaca methods and setup page.
 #include "alpaca/camera.hpp"
 #include "alpaca/device.hpp"
+#include "alpaca/page.hpp"
 
 namespace alpaca {
 
@@ -10,9 +11,10 @@ DeviceApi cameraApi(Camera& camera, std::string uniqueId, std::function<void(int
     DeviceApi api;
     api.type = "camera";
     api.name = "StarSense Autoguider";
+    api.label = "Camera";
     api.uniqueId = std::move(uniqueId);
     addCommonMethods(api, camera, "Celestron StarSense Autoguider",
-                     "StarSense Autoguider Alpaca bridge " SSAG_ALPACA_VERSION ". Uses the autoguider's own web interface; not made by Celestron.", SSAG_ALPACA_VERSION);
+                     kAppName + " " SSAG_ALPACA_VERSION ". Uses the autoguider's own web interface; not made by Celestron.", SSAG_ALPACA_VERSION);
     auto& gets = api.gets;
     auto& puts = api.puts;
     const auto online = [&camera] {
@@ -105,23 +107,35 @@ DeviceApi cameraApi(Camera& camera, std::string uniqueId, std::function<void(int
 
     // The image itself is handled by the server, because of its size.
     api.image = [&camera] { return camera.image(); };
-    api.setup = [&camera, saveGain](const std::string* form, const std::string& address) {
+    api.summary = [&camera] {
+        const auto s = camera.state();
+        return s == CameraState::Error ? std::string("the last picture failed") : s == CameraState::Idle ? "ready, gain " + std::to_string(camera.gain()) : "taking a picture, gain " + std::to_string(camera.gain());
+    };
+    api.setup = [&camera, saveGain, name = api.name, summary = api.summary](const std::string* form, const std::string& address) {
         std::string note;
         if (form) {
             const int gain = Parameters(*form, true).number<int>("gain");
             if (gain < ssag::kMinGain || gain > ssag::kMaxGain) {
-                note = "<p><strong>Gain must be 0 to 200. Nothing was changed.</strong></p>";
+                note = page::bad("Gain must be 0 to 200. Nothing was changed");
             } else {
                 camera.setStartingGain(gain);
                 if (saveGain) saveGain(gain);
-                note = "<p><strong>Saved.</strong></p>";
+                note = page::good("Saved. It takes effect at the next exposure");
             }
         }
-        return "<h1>Camera setup</h1>" + note + "<form method=\"post\" action=\"" + address + "\"><p><label>Gain, 0 to 200: "
-            "<input name=\"gain\" type=\"number\" min=\"0\" max=\"200\" required value=\"" + std::to_string(camera.startingGain()) +
-            "\"></label> <button>Save</button></p></form><p>Used by programs that do not set the gain themselves, such as PHD2. Every 20 steps "
-            "make stars twice as bright, up to 100, with more noise and brighter stars overexposed. It takes effect at the next exposure.</p>"
-            "<p>While the camera is in use, keep the autoguider's own web page closed and do not start guiding from the hand control.</p>";
+        std::string state = "not connected";
+        const bool on = camera.connected();
+        try {
+            if (on) state = summary();
+        } catch (const DeviceError& e) {
+            state = e.what();
+        }
+        return "<h1>" + name + "</h1>" + page::live("state", page::state(state, on)) + note +
+               "<section><h2>Starting gain</h2><p>For programs that do not set the gain themselves, such as PHD2.</p><form method=\"post\" action=\"" + address +
+               "\"><div class=\"fields\"><div><label for=\"gain\">Gain, 0 to 200</label><input id=\"gain\" name=\"gain\" type=\"number\" min=\"0\" max=\"200\" required aria-describedby=\"about\" value=\"" +
+               std::to_string(camera.startingGain()) + "\"></div></div><button class=\"go\">Save</button></form><p class=\"hint\" id=\"about\">Up to 100, every 20 steps make stars twice as bright. More gain "
+               "also means more noise, and bright stars may be overexposed.</p></section><section><h2>While the camera is in use</h2>"
+               "<p>Keep the autoguider's own web page closed, and do not start guiding from the hand control. They change the same settings.</p></section>";
     };
     return api;
 }

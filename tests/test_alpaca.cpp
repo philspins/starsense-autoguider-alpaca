@@ -1,6 +1,7 @@
 #include "alpaca/camera.hpp"
 #include "alpaca/discovery.hpp"
 #include "alpaca/image.hpp"
+#include "alpaca/page.hpp"
 #include "alpaca/server.hpp"
 #include "sim/simulator.hpp"
 
@@ -225,13 +226,32 @@ TEST_CASE("properties") {
 TEST_CASE("the setup page changes the starting gain") {
     Rig rig;
     const std::string at = "/setup/v1/camera/0/setup";
-    CHECK(rig.server->handle("GET", "/setup", "", "").status == 200);
+    const auto has = [](const std::string& s, const char* part) { return s.find(part) != std::string::npos; };
+    const auto front = rig.server->handle("GET", "/setup", "", "");
+    CHECK(front.status == 200);
+    CHECK(has(front.body, "<title>Celestron Alpaca</title>"));
+    CHECK(has(front.body, "Not connected"));
+    CHECK(has(rig.server->handle("GET", "/management/v1/description", "", "").body, "\"ServerName\":\"Celestron Alpaca\""));
     CHECK(rig.server->handle("POST", at, "gain=90", "").body.find("Saved") != std::string::npos);
     CHECK(rig.savedGain == 90);
     rig.connect();
     CHECK(rig.value("gain") == 90);
     CHECK(rig.server->handle("POST", at, "gain=900", "").body.find("Nothing was changed") != std::string::npos);
     CHECK(rig.savedGain == 90);
+}
+
+TEST_CASE("text on the setup pages") {
+    CHECK(page::sentence("lost <b> & \"gone\"") == "Lost &lt;b&gt; &amp; &quot;gone&quot;.");
+    CHECK(page::sentence("Done.") == "Done.");
+    CHECK(page::steps(0) == "0");
+    CHECK(page::steps(999) == "999");
+    CHECK(page::steps(42'806) == "42,806");
+    CHECK(page::steps(-1'234'567) == "-1,234,567");
+    CHECK(page::number(-0.04) == "0.0");
+    CHECK(page::rotated(0.04) == "0.0°");
+    CHECK(page::rotated(12.34) == "12.3° right");
+    CHECK(page::rotated(-200) == "200.0° left");
+    CHECK(page::travelScale(0, 0).find("nan") == std::string::npos);
 }
 
 TEST_CASE("each connection begins with the starting gain") {

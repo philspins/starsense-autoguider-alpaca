@@ -393,6 +393,62 @@ TEST_CASE("it never winds up the cables, and unwinds them on the way") {
     CHECK(most < 275);
 }
 
+TEST_CASE("the rotation limit can be set, and every direction stays within reach") {
+    for (const double limit : {180.0, 360.0}) {
+        CAPTURE(limit);
+        Rig rig([](auto& m, auto&) { m.azimuthZero = 0; m.timeScale = 60; });
+        auto& t = *rig.telescope;
+        t.connect();
+        t.setTracking(true);
+        t.setLimits({5, 60, limit});
+        double most = 0;
+        for (const double az : {100.0, 170.0, 250.0, 340.0, 60.0, 190.0}) {
+            CAPTURE(az);
+            const auto goal = rig.towards(az, 40);
+            t.goTo(goal);
+            CHECK(eventually([&] { most = std::max(most, std::abs(rig.mount.azimuthTurned())); return !t.slewing(); }));
+            CHECK(separation(t.position(), goal) < 0.05);
+        }
+        CHECK(most < limit + 5);
+        CHECK((limit < 200 || most > 300)); // the wider one is made use of
+    }
+}
+
+TEST_CASE("the mount's own cordwrap prevention") {
+    Rig rig([](auto& m, auto&) { m.azimuthZero = 0; m.timeScale = 60; });
+    auto& t = *rig.telescope;
+    SUBCASE("off") {
+        t.connect();
+        CHECK_FALSE(t.ownCordwrap());
+    }
+    SUBCASE("on: it is reported, and a GoTo that it leads astray is stopped") {
+        rig.mount.set({.cordwrap = true});
+        t.connect();
+        CHECK(t.ownCordwrap());
+        CHECK(rig.mount.azimuthTurned() == 0); // asking moves nothing
+        t.setTracking(true);
+        t.goToAndWait(rig.towards(130, 40));
+        CHECK(errorOf([&] { t.goToAndWait(rig.towards(230, 40)); }) != 0);
+        CHECK(eventually([&] { return rig.mount.speed() < 0.1; }));
+        CHECK(rig.mount.azimuthTurned() > 60);
+        t.disconnect();
+        CHECK_FALSE(t.ownCordwrap());
+        rig.mount.set({});
+        t.connect();
+        CHECK_FALSE(t.ownCordwrap());
+    }
+}
+
+TEST_CASE("motors that do not know about cordwrap can still be connected") {
+    Rig rig([](auto& m, auto&) { m.knowsCordwrap = false; });
+    rig.telescope->connect();
+    CHECK_FALSE(rig.telescope->ownCordwrap());
+    std::this_thread::sleep_for(100ms);
+    CHECK(rig.telescope->connected());
+    rig.telescope->setTracking(true);
+    rig.telescope->goToAndWait(rig.towards(40, 40));
+}
+
 TEST_CASE("switching tracking") {
     Rig rig;
     auto& t = *rig.telescope;
@@ -606,7 +662,7 @@ TEST_CASE("GoTos outside the limits are not sent") {
     t.setLimits({0, 70});
     t.goTo(rig.towards(180, 62));
     CHECK(rig.still());
-    for (const Limits l : {Limits{50, 40}, Limits{0, 91}, Limits{-20, 60}, Limits{50, 55}, Limits{std::nan(""), 60}})
+    for (const Limits l : {Limits{50, 40}, Limits{0, 91}, Limits{-20, 60}, Limits{50, 55}, Limits{std::nan(""), 60}, Limits{5, 60, 179}, Limits{5, 60, 361}, Limits{5, 60, std::nan("")}})
         CHECK(errorOf([&] { t.setLimits(l); }) == kInvalidValue);
     CHECK(t.limits().highest == 70);
 }
@@ -928,10 +984,22 @@ TEST_CASE("the setup page does the whole alignment") {
     CHECK(has(page("action=save&latitude=45&longitude=0&highest=65&lowest=10"), "Saved"));
     CHECK(saved == 1);
     CHECK(rig.telescope->limits().highest == 65);
+    CHECK(has(page("action=save&latitude=45&longitude=0&highest=65&lowest=10&rotation=100"), "did not work"));
+    CHECK(has(page("action=save&latitude=45&longitude=0&highest=65&lowest=10&rotation=300"), "Saved"));
+    CHECK(rig.telescope->limits().rotation == 300);
     CHECK(has(page("action=connect"), "Start the alignment"));
-    CHECK(has(page("action=align"), "being aligned"));
-    CHECK(eventually([&] { return has(page(), "aligned from 4 places"); }));
-    CHECK(has(page("action=startover"), "not aligned yet"));
+    CHECK(has(page(), "Not known yet"));
+    CHECK_FALSE(has(page(), "own cordwrap"));
+    CHECK(has(page("action=align"), "Being aligned"));
+    CHECK(has(page("action=stop"), "value=\"stop\""));
+    CHECK(eventually([&] { return has(page(), "The alignment was stopped"); }));
+    CHECK(!has(page(), "Last problem: The alignment was stopped"));
+    CHECK(eventually([&] { return !rig.telescope->slewing(); }));
+    CHECK(has(page("action=align"), "Being aligned"));
+    CHECK(eventually([&] { return has(page(), "Aligned from 4 places"); }));
+    CHECK_FALSE(has(page(), "Not known yet"));
+    CHECK(has(page("action=startover"), "Not aligned yet"));
+    CHECK(has(page(), "Not known yet"));
     CHECK(server.handle("POST", "/setup/v1/telescope/0/setup", "action=nonsense", "").status == 400);
 }
 }

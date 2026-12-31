@@ -1,5 +1,6 @@
 // The mount's Alpaca methods and setup page.
 #include "alpaca/device.hpp"
+#include "alpaca/page.hpp"
 #include "alpaca/telescope.hpp"
 
 #include <atomic>
@@ -24,12 +25,6 @@ std::string iso(std::chrono::system_clock::time_point t) {
     return s;
 }
 
-std::string text(double v) {
-    char s[32];
-    std::snprintf(s, sizeof s, "%.4g", v);
-    return s;
-}
-
 // 0 is the azimuth axis, 1 the altitude axis. ASCOM's third axis does not exist here.
 int axisNumber(const Parameters& p) {
     const int a = p.number<int>("Axis");
@@ -43,9 +38,10 @@ DeviceApi telescopeApi(Telescope& mount, std::string uniqueId, std::function<voi
     DeviceApi api;
     api.type = "telescope";
     api.name = "NexStar SE Mount";
+    api.label = "Mount";
     api.uniqueId = std::move(uniqueId);
     addCommonMethods(api, mount, "Celestron NexStar SE",
-                     "NexStar SE driver " SSAG_ALPACA_VERSION ", part of the StarSense Autoguider Alpaca bridge. Not made by Celestron.", SSAG_ALPACA_VERSION);
+                     "NexStar SE driver " SSAG_ALPACA_VERSION ", part of " + kAppName + ". Not made by Celestron.", SSAG_ALPACA_VERSION);
     auto& gets = api.gets;
     auto& puts = api.puts;
     const auto online = [&mount] { mount.position(); }; // throws if it is not connected
@@ -183,12 +179,13 @@ DeviceApi telescopeApi(Telescope& mount, std::string uniqueId, std::function<voi
     for (const std::string n : {"slewtoaltaz", "slewtoaltazasync", "synctoaltaz"})
         refuse(n, [](const Parameters& p) { p.number<double>("Azimuth"); p.number<double>("Altitude"); });
 
-    api.setup = [&mount, save](const std::string* form, const std::string& address) {
-        std::string s = "<h1>Mount setup</h1>";
+    const auto state = [&mount] { return (mount.aligning() ? "being aligned: " : "") + mount.alignment(); };
+    api.summary = [&mount, state] { return state() + (mount.tracking() && !mount.aligning() ? ". Tracking" : ""); };
+    api.setup = [&mount, save, state, name = api.name](const std::string* form, const std::string& address) {
+        std::string note;
         if (form) {
             const Parameters p(*form, true);
             const auto action = p.text("action");
-            std::string done;
             try {
                 if (action == "connect") mount.connect();
                 else if (action == "align") mount.align();
@@ -196,58 +193,75 @@ DeviceApi telescopeApi(Telescope& mount, std::string uniqueId, std::function<voi
                 else if (action == "startover") mount.startOver();
                 else if (action == "save") {
                     const celestron::Site site{p.number<double>("latitude"), p.number<double>("longitude")};
-                    const Limits limits{p.number<double>("lowest"), p.number<double>("highest")};
+                    const Limits limits{p.number<double>("lowest"), p.number<double>("highest"),
+                                        p.find("rotation") ? p.number<double>("rotation") : mount.limits().rotation};
                     mount.setLimits(limits);
                     const auto old = mount.site();
                     if (!old || old->latitude != site.latitude || old->longitude != site.longitude) mount.setSite(site);
                     if (save) save();
-                    done = "Saved.";
+                    note = page::good("Saved");
                 } else throw BadRequest("unknown action");
-                if (!done.empty()) s += "<p><strong>" + done + "</strong></p>";
             } catch (const DeviceError& e) {
-                s += "<p><strong>That did not work: " + std::string(e.what()) + ".</strong></p>";
+                note = page::bad("That did not work: " + std::string(e.what()));
             }
         }
-        const auto button = [&](const char* action, const std::string& label) {
-            return "<form method=\"post\" action=\"" + address + "\"><button name=\"action\" value=\"" + action + "\">" + label + "</button></form>";
-        };
-        const bool aligning = mount.aligning(), connected = mount.connected();
-        s += "<h2>Alignment</h2>";
-        if (connected) {
+        const auto l = mount.limits();
+        const bool aligning = mount.aligning();
+        // The button to stop is apart and comes first, so that it is not replaced or shifted while it is being pressed.
+        std::string stop, now, details, actions;
+        if (mount.connected()) {
             try {
-                s += "<p><strong>The mount is " + std::string(aligning ? "being aligned: " : "") + mount.alignment() + ".</strong></p><p>Azimuth " + text(mount.direction().azimuth) + "°, altitude " +
-                     text(mount.direction().altitude) + "°. Tracking is " + (mount.tracking() ? "on" : "off") + ". Turned " + text(mount.turned()) + "° in azimuth. Motors " + mount.firmware() + ".</p>";
+                const auto h = mount.direction();
+                const bool known = mount.aligned();
+                now = page::state(state(), true);
+                details = "<div class=\"dials\">" + page::dial(page::altitudeScale(h.altitude, l.lowest, l.highest), "Altitude", page::number(h.altitude) + "°") +
+                          page::dial(page::rotationScale(mount.turned(), l.rotation), "Rotation since switch-on", page::rotated(mount.turned())) +
+                          page::dial(page::compassScale(h.azimuth, known), "Compass", known ? page::number(h.azimuth) + "°" : "Not known yet") + "</div>" +
+                          (known ? "" : "<p class=\"hint\">The mount cannot feel where north is, so the compass starts with the first solved picture. Until then, the altitude assumes that the tube was level when the mount was switched on.</p>") +
+                      page::readings({{"Tracking", mount.tracking() ? "On" : "Off"}, {"Motor firmware", page::escape(mount.firmware())}});
             } catch (const DeviceError& e) {
-                s += "<p>" + std::string(e.what()) + ".</p>";
+                now = page::state(e.what(), false);
             }
-            s += button("stop", "Stop");
+            stop = page::button(address, "stop", "Stop", "stop");
+            if (mount.tracking()) stop += "<p class=\"hint\">This stops a GoTo, a move or an alignment. The mount goes on tracking until you switch that off in your astronomy program.</p>";
             if (!aligning) {
-                if (mount.canAlign()) s += "<p>The mount turns to about four parts of the sky and takes a picture in each. Make sure that nothing is in its way.</p>" + button("align", "Start the alignment");
-                else s += "<p>To align: in N.I.N.A., go to a target and centre it by plate solving. Do this in about four different parts of the sky.</p>";
-                s += "<p>Every sync from N.I.N.A. or another program, as when it centres a target, also adds to the alignment.</p>";
-                s += "<p>Has the mount been moved, or was the tube not level when it was switched on? Level it, point it roughly north, then:</p>" + button("startover", "Forget the alignment");
+                actions += "<section><h2>Align the mount</h2>";
+                if (mount.canAlign()) actions += "<p>The mount turns to about four parts of the sky and takes a picture in each. Make sure that nothing is in its way.</p>" + page::button(address, "align", "Start the alignment", "go");
+                else actions += "<p>In N.I.N.A., go to a target and centre it by plate solving. Do this in about four different parts of the sky.</p>";
+                actions += "<p>Every later sync, as when a program centres a target, also adds to the alignment.</p></section><section><h2>Start again</h2>"
+                           "<p>Has the mount been moved, or was the tube not level when it was switched on? Level the tube, point it roughly north, then forget the alignment.</p>" +
+                           page::button(address, "startover", "Forget the alignment") + "</section>";
             }
         } else {
-            s += "<p>Level the tripod and the tube, point the tube roughly north, and only then switch the mount on. The hand control is not needed. Then connect here or in your program.</p>" + button("connect", "Connect");
+            now = page::state("not connected", false);
+            actions = "<ol><li>Level the tripod and the tube.</li><li>Point the tube roughly north.</li><li>Only then switch the mount on.</li>"
+                      "<li>Connect it here or in your astronomy program. The hand control is not needed.</li></ol>" + page::button(address, "connect", "Connect", "go");
         }
-        if (const auto n = mount.notice(); !n.empty()) s += "<p>Last problem: " + n + ".</p>";
-        const auto l = mount.limits();
+        if (mount.ownCordwrap())
+            details += "<p class=\"note bad\">The mount's own cordwrap prevention is switched on. Together with the rotation limit here, it can make long GoTos fail. "
+                       "Switch it off in CPWI: in the mount configuration, click “Disable Cordwrap”.</p>";
+        if (const auto n = mount.notice(); !n.empty()) details += "<p class=\"note bad\">Last problem: " + page::escape(n) + ".</p>";
         const auto site = mount.site();
-        const auto field = [](const std::string& label, const char* name, int limit, const std::string& v) {
-            return "<p><label>" + label + " <input name=\"" + name + "\" type=\"number\" min=\"-" + std::to_string(limit) + "\" max=\"" + std::to_string(limit) + "\" step=\"any\" required value=\"" + v + "\"></label></p>";
+        const auto field = [](const std::string& label, const std::string& hint, const std::string& id, int least, int most, const std::string& v) {
+            return "<div><label for=\"" + id + "\">" + label + "</label><input id=\"" + id + "\" name=\"" + id + "\" type=\"number\" min=\"" + std::to_string(least) + "\" max=\"" + std::to_string(most) +
+                   "\" step=\"any\" required aria-describedby=\"" + id + "-hint\" value=\"" + v + "\"><span class=\"hint\" id=\"" + id + "-hint\">" + hint + "</span></div>";
         };
         const auto exact = [](double v) {
             char t[32];
             std::snprintf(t, sizeof t, "%.6g", v);
             return std::string(t);
         };
-        s += "<h2>Settings</h2><form method=\"post\" action=\"" + address + "\">" + field("Your latitude, in degrees, north positive:", "latitude", 90, site ? exact(site->latitude) : "") +
-             field("Your longitude, in degrees, east positive (the Americas are negative):", "longitude", 180, site ? exact(site->longitude) : "") +
-             field("Highest altitude, in degrees:", "highest", 90, exact(l.highest)) + field("Lowest altitude, in degrees:", "lowest", 90, exact(l.lowest)) +
-             "<button name=\"action\" value=\"save\">Save</button></form><p>The location stays on this computer. To find the highest altitude: with the cameras, the focus motor and all "
-             "cables attached, raise the tube slowly and stop well before anything touches the mount. GoTos beyond the limits are refused, and tracking is switched off when it leads beyond them.</p>";
-        if (aligning) s += "<script>setTimeout(() => location.replace(\"" + address + "\"), 2000)</script>";
-        return s;
+        const auto start = "<form method=\"post\" action=\"" + address + "\">";
+        return "<h1>" + name + "</h1>" + note + page::live("stop", stop) + page::live("state", now) + page::live("details", details) + page::live("actions", actions) + "<section><h2>Location and limits</h2>" + start + "<div class=\"fields\">" +
+               field("Latitude, in degrees", "North is positive.", "latitude", -90, 90, site ? exact(site->latitude) : "") +
+               field("Longitude, in degrees", "East is positive. The Americas are negative.", "longitude", -180, 180, site ? exact(site->longitude) : "") +
+               field("Lowest altitude, in degrees", "0 is level.", "lowest", -10, 80, exact(l.lowest)) + field("Highest altitude, in degrees", "90 is straight up.", "highest", 0, 90, exact(l.highest)) +
+               field("Rotation either way, in degrees", "180 to 360, from where the mount was switched on.", "rotation", 180, 360, exact(l.rotation)) +
+               "</div><button class=\"go\" name=\"action\" value=\"save\">Save</button></form><p class=\"hint\">Your location stays on this computer.</p>"
+               "<p class=\"hint\">To find the highest altitude, attach the cameras, the focus motor and all cables, raise the tube slowly, and stop well before anything touches the mount. "
+               "GoTos beyond the altitude limits are refused, and tracking is switched off when it leads beyond them.</p>"
+               "<p class=\"hint\">The rotation limit protects cables that do not rotate with the mount, such as USB to a computer beside it. GoTos turn back the other way in time. "
+               "It counts from 0 each time the mount is switched on, so check first that these cables hang free.</p></section>";
     };
     return api;
 }

@@ -1,4 +1,4 @@
-// The bridge: offers the SSAG as an Alpaca camera, the Celestron focus motor as a focuser and a NexStar SE as a telescope.
+// Celestron Alpaca: offers the SSAG as an Alpaca camera, the Celestron focus motor as a focuser and a NexStar SE as a telescope.
 #include "alpaca/camera.hpp"
 #include "alpaca/discovery.hpp"
 #include "alpaca/focuser.hpp"
@@ -29,7 +29,7 @@ namespace fs = std::filesystem;
 std::atomic<bool> stopping{false};
 
 const char* const kUsage =
-    "usage: ssag-alpaca [options]\n"
+    "usage: celestron-alpaca [options]\n"
     "  --port N        Alpaca port (default 11121)\n"
     "  --lan           also accept programs on other computers in your network\n"
     "  --log           print every request\n"
@@ -43,14 +43,27 @@ const char* const kUsage =
     "  --simulate-mount  offer a simulated NexStar 6SE, not aligned yet, instead of the real one\n"
     "  --settings F    settings file (default: in your user settings folder)\n";
 
-fs::path defaultSettingsFile() {
+// Of a program with this name.
+fs::path settingsFileOf(const std::string& program) {
 #ifdef _WIN32
-    if (const char* p = std::getenv("APPDATA")) return fs::path(p) / "ssag-alpaca" / "settings.json";
+    if (const char* p = std::getenv("APPDATA")) return fs::path(p) / program / "settings.json";
 #else
-    if (const char* p = std::getenv("XDG_CONFIG_HOME")) return fs::path(p) / "ssag-alpaca" / "settings.json";
-    if (const char* p = std::getenv("HOME")) return fs::path(p) / ".config" / "ssag-alpaca" / "settings.json";
+    if (const char* p = std::getenv("XDG_CONFIG_HOME")) return fs::path(p) / program / "settings.json";
+    if (const char* p = std::getenv("HOME")) return fs::path(p) / ".config" / program / "settings.json";
 #endif
-    return "ssag-alpaca-settings.json";
+    return program + "-settings.json";
+}
+
+// This program was called ssag-alpaca at first. Takes over its settings, so that other programs recognise the devices.
+fs::path defaultSettingsFile() {
+    const auto file = settingsFileOf("celestron-alpaca"), old = settingsFileOf("ssag-alpaca");
+    if (!fs::exists(file) && fs::exists(old)) {
+        if (file.has_parent_path()) fs::create_directories(file.parent_path());
+        fs::rename(old, file);
+        std::error_code ignored;
+        if (old.has_parent_path()) fs::remove(old.parent_path(), ignored); // only if it is empty
+    }
+    return file;
 }
 
 struct Settings {
@@ -68,7 +81,7 @@ struct Settings {
             uniqueId = j.value("uniqueId", "");
             focuserId = j.value("focuserId", "");
             telescopeId = j.value("telescopeId", "");
-            limits = {j.value("lowestAltitude", limits.lowest), j.value("highestAltitude", limits.highest)};
+            limits = {j.value("lowestAltitude", limits.lowest), j.value("highestAltitude", limits.highest), j.value("rotationLimit", limits.rotation)};
             if (j.contains("latitude") && j.contains("longitude")) site = {j["latitude"].get<double>(), j["longitude"].get<double>()};
             gain = j.value("gain", gain);
             turned = j.value("turned", turned);
@@ -89,7 +102,7 @@ struct Settings {
         {
             std::ofstream out(part);
             nlohmann::json j{{"uniqueId", uniqueId}, {"focuserId", focuserId}, {"telescopeId", telescopeId}, {"gain", gain},
-                             {"lowestAltitude", limits.lowest}, {"highestAltitude", limits.highest}, {"turned", turned}};
+                             {"lowestAltitude", limits.lowest}, {"highestAltitude", limits.highest}, {"rotationLimit", limits.rotation}, {"turned", turned}};
             if (site) {
                 j["latitude"] = site->latitude;
                 j["longitude"] = site->longitude;
@@ -108,7 +121,7 @@ int main(int argc, char** argv) {
     alpaca::ServerOptions server;
     std::string focuserPort, mountPort;
     bool simulateFocuser = false, simulateMount = false;
-    fs::path settingsFile = defaultSettingsFile();
+    fs::path settingsFile;
     bool lan = false, log = false;
     try {
         for (int i = 1; i < argc; ++i) {
@@ -145,7 +158,7 @@ int main(int argc, char** argv) {
 #endif
 
     try {
-        Settings settings(settingsFile);
+        Settings settings(settingsFile.empty() ? defaultSettingsFile() : settingsFile);
         std::mutex mutex;
         camera.gain = settings.gain;
         server.host = lan ? "0.0.0.0" : "127.0.0.1";
@@ -204,7 +217,7 @@ int main(int argc, char** argv) {
         alpaca::Server web({alpaca::cameraApi(device, settings.uniqueId, saveGain), alpaca::focuserApi(focuser, settings.focuserId),
                             alpaca::telescopeApi(telescope, settings.telescopeId, saveMount)}, server);
         web.start();
-        std::cout << "StarSense Autoguider camera, " << (simulateFocuser ? "simulated " : "") << "focus motor and " << (simulateMount ? "simulated " : "") << "mount ready on port " << web.port() << (lan ? ", open to your network" : ", this computer only")
+        std::cout << "Celestron Alpaca: StarSense Autoguider camera, " << (simulateFocuser ? "simulated " : "") << "focus motor and " << (simulateMount ? "simulated " : "") << "mount ready on port " << web.port() << (lan ? ", open to your network" : ", this computer only")
                   << ".\nSetup page: http://127.0.0.1:" << web.port() << "/setup\n";
         std::optional<alpaca::Discovery> discovery;
         try {

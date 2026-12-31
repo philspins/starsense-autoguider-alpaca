@@ -115,7 +115,7 @@ void Telescope::take(Angles a, Time t) {
 
 double Telescope::cablePlan(double azimuth) const {
     const double near = azimuth_ + wrapSigned(azimuth - angles_.azimuth, 360);
-    return near > options_.cable ? near - 360 : near < -options_.cable ? near + 360 : near;
+    return near > limits_.rotation ? near - 360 : near < -limits_.rotation ? near + 360 : near;
 }
 
 // ---- Talking to the motors (io lock held) ----
@@ -212,7 +212,7 @@ void Telescope::keepWithinLimits() {
         const double soon = altitude + speeds_[1]; // where it is in a second: the next look and the stop take time
         if (speeds_[1] > 0 && soon > limits_.highest) fail("stopped at the highest allowed altitude, " + degrees(limits_.highest));
         else if (speeds_[1] < 0 && soon < limits_.lowest) fail("stopped at the lowest allowed altitude, " + degrees(limits_.lowest));
-        else if (std::abs(azimuth_) > options_.cable && azimuth_ * speeds_[0] > 0)
+        else if (std::abs(azimuth_) > limits_.rotation && azimuth_ * speeds_[0] > 0)
             fail("stopped after turning " + degrees(std::abs(azimuth_)) + " in one direction, to protect the cables");
         else return;
     } else if (stage_ != Stage::None && altitude > limits_.highest + 3) {
@@ -221,7 +221,7 @@ void Telescope::keepWithinLimits() {
         fail("the mount turned the wrong way round, so it was stopped to protect the cables");
     } else if (stage_ == Stage::Turning && Clock::now() - lastMoved_ > options_.stall) {
         fail("the mount has stopped moving in the middle of a GoTo. Is something in its way?");
-    } else if (!busy() && tracking_ && (leavingLimits() || std::abs(azimuth_) > options_.cable + 60)) {
+    } else if (!busy() && tracking_ && (leavingLimits() || std::abs(azimuth_) > limits_.rotation + 60)) {
         fail(leavingLimits() ? "tracking was switched off at " + degrees(altitude) + ", outside the allowed altitudes" : "tracking was switched off to protect the cables");
         error_.clear(); // no slew failed
         tracking_ = false;
@@ -366,7 +366,15 @@ void Telescope::connect() {
         motors_.reset();
         throw DeviceError(kDriverError, e.what());
     }
+    bool cordwrap = false;
+    try {
+        cordwrap = motors_->cordwrap();
+    } catch (const LinkError&) {
+        // Other motors may not know the question. If the mount is gone, that shows at the next one.
+    }
     std::lock_guard lock(mutex_);
+    ownCordwrap_ = cordwrap;
+    if (cordwrap) note("the mount's own cordwrap prevention is on, which can make long GoTos fail");
     if (!known_ || std::hypot(wrapSigned(a.azimuth - angles_.azimuth, 360), a.altitude - angles_.altitude) > 1) {
         if (alignment_.places() > 0) note("the mount has moved or was switched off since the last connection, so the alignment starts over");
         // The motors count from where they were switched on, also if this program was started again since.
@@ -477,6 +485,10 @@ std::string Telescope::firmware() const {
     requireConnected();
     return firmware_;
 }
+bool Telescope::ownCordwrap() const {
+    std::lock_guard lock(mutex_);
+    return connected_ && ownCordwrap_;
+}
 std::string Telescope::notice() const {
     std::lock_guard lock(mutex_);
     return notice_;
@@ -502,7 +514,7 @@ Limits Telescope::limits() const {
     return limits_;
 }
 void Telescope::setLimits(Limits l) {
-    if (!l.sensible()) throw DeviceError(kInvalidValue, "the limits must lie between -10 and 90 degrees, at least 10 apart");
+    if (!l.sensible()) throw DeviceError(kInvalidValue, "the altitudes must lie between -10 and 90 degrees, at least 10 apart, and the rotation between 180 and 360");
     std::lock_guard lock(mutex_);
     limits_ = l;
 }
@@ -677,7 +689,7 @@ void Telescope::move(Axis axis, double rate) {
             if (a == 1 && (rate > 0 ? direction_.altitude + rate > limits_.highest : direction_.altitude + rate < limits_.lowest))
                 throw DeviceError(kInvalidOperation, std::string("the mount is at its ") + (rate > 0 ? "highest" : "lowest") + " allowed altitude, " +
                                                          degrees(rate > 0 ? limits_.highest : limits_.lowest) + " (see the setup page)");
-            if (a == 0 && std::abs(azimuth_) > options_.cable && azimuth_ * rate > 0)
+            if (a == 0 && std::abs(azimuth_) > limits_.rotation && azimuth_ * rate > 0)
                 throw DeviceError(kInvalidOperation, "the mount has turned " + degrees(std::abs(azimuth_)) + " this way already. Turn it back first, to protect the cables");
             error_.clear();
             pause = !busy() && tracking_;
@@ -744,6 +756,11 @@ std::string Telescope::alignment() const {
     const auto n = alignment_.places();
     return "aligned from " + std::to_string(n) + (n == 1 ? " place" : " places, which agree to " + degrees(alignment_.error(), 2)) + ". The mount leans by about " +
            degrees(alignment_.tilt(), 1) + (alignStatus_.empty() ? "" : ". " + alignStatus_);
+}
+
+bool Telescope::aligned() const {
+    std::lock_guard lock(mutex_);
+    return alignment_.places() > 0;
 }
 
 void Telescope::startOver() {
@@ -826,7 +843,7 @@ void Telescope::runAlignment(std::stop_token stop) {
     std::lock_guard lock(mutex_);
     aligning_ = false;
     alignStatus_ = result;
-    if (!result.empty()) notice_ = result;
+    if (!result.empty() && !stop.stop_requested()) notice_ = result; // stopping it is not a problem
     note(result.empty() ? "aligned" : result);
     changed_.notify_all();
 }

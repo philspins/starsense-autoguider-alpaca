@@ -29,6 +29,8 @@ public:
     Angles angles();
     // Turns to an angle and stops there. Which way round is up to the motor, normally the shorter one.
     void goTo(Axis, double angle, bool fast);
+    // Whether the mount's own cordwrap prevention is on: GoTos then never cross one direction. Set by hand controls and CPWI.
+    bool cordwrap();
     bool finished(Axis);                       // with goTo
     void turn(Axis, double degreesPerSecond);  // steadily and precisely, for tracking. Up to 4 degrees per second.
     void move(Axis, int speed);                // like the arrow buttons: 1 to 9, negative for the other way

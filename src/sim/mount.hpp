@@ -28,6 +28,7 @@ public:
         double overrun = 3.9, rough = 0.6;
         double slip = 0;               // steady speeds are wrong by this fraction
         Version motors{5, 14};
+        bool knowsCordwrap = true;     // answers when asked for its own cordwrap prevention
     };
     struct Faults {
         int silent = 0;     // ignore this many commands
@@ -38,6 +39,7 @@ public:
         bool motorsGone = false; // the cable works, the motors do not answer
         bool stuck = false;
         bool longWay = false;    // GoTos in azimuth turn the longer way round
+        bool cordwrap = false;   // its own cordwrap prevention is on: GoTos do not cross 180 degrees, as after CPWI's "Enable Cordwrap Here" at 0
         bool unplugged = false;
     };
 

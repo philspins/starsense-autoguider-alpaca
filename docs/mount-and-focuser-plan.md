@@ -138,6 +138,9 @@ seconds, ended within 7 arcseconds by the motors' own count and never went more 
 within 1 arcsecond typically. A stop in the middle of a fast GoTo took 1.5 seconds and 2.6 degrees. None of
 this says how well it follows the sky: that needs stars.
 
+The same day the mount also answered the question whether its own cordwrap prevention is on (command 0x3B): it was off.
+The driver's rotation limit has been reached on the simulated mount only.
+
 What must be decided or found out:
 - **Who solves the pictures for the one-button alignment.** The SSAG has its own sky recognition, which would need no
   extra program, but how to use it must be worked out under the stars. Otherwise ASTAP, which N.I.N.A. can use too.

@@ -273,6 +273,7 @@ std::optional<Bytes> Mount::carryOut(std::uint8_t device, std::uint8_t command, 
     case Command::GotoFast: case Command::GotoSlow: {
         if (data.size() != 3) return std::nullopt;
         double way = wrapSigned(number() / 16777216.0 * 360 - (m.angle - m.zero), 360);
+        if (faults_.cordwrap && device == 0x10) way = wrapSigned(number() / 16777216.0 * 360, 360) - wrapSigned(m.angle - m.zero, 360);
         if (faults_.longWay && device == 0x10) way -= std::copysign(360, way);
         const bool fast = command == static_cast<std::uint8_t>(Command::GotoFast), tooFar = fast && ++fastOnes_ % 2 == 0 && options_.overrun > 0;
         const double goal = m.angle + way;
@@ -284,6 +285,9 @@ std::optional<Bytes> Mount::carryOut(std::uint8_t device, std::uint8_t command, 
         m.move = 0;
         return Bytes{};
     }
+    case Command::PollCordwrap:
+        if (device != 0x10 || !options_.knowsCordwrap) return std::nullopt;
+        return Bytes{static_cast<std::uint8_t>(faults_.cordwrap ? 0xFF : 0)};
     case Command::SlewDone: return Bytes{static_cast<std::uint8_t>(m.finished ? 0xFF : 0)};
     case Command::PositiveRate: case Command::NegativeRate:
         if (data.size() != 3) return std::nullopt;
