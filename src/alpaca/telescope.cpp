@@ -57,7 +57,7 @@ std::unique_ptr<MotorLink> reachMotors(AuxPort& cable, const std::string& handCo
     }
 }
 
-Telescope::Telescope(TelescopeOptions o) : options_(std::move(o)), limits_(options_.limits) {
+Telescope::Telescope(TelescopeOptions o) : options_(std::move(o)), remembered_(options_.turned), limits_(options_.limits), azimuth_(options_.turned) {
     if (!limits_.sensible()) limits_ = {};
     if (options_.site) setSite(*options_.site);
 }
@@ -88,6 +88,21 @@ void Telescope::fail(const std::string& why) {
 void Telescope::hurry() {
     hurry_ = true;
     wake_.notify_all();
+}
+
+void Telescope::remember(double change) {
+    double turned;
+    {
+        std::lock_guard lock(mutex_);
+        turned = azimuth_;
+    }
+    if (!options_.onTurned || std::abs(turned - remembered_) <= change) return;
+    remembered_ = turned;
+    try {
+        options_.onTurned(turned);
+    } catch (const std::exception& e) {
+        note(std::string("how far the mount has turned could not be saved: ") + e.what());
+    }
 }
 
 void Telescope::take(Angles a, Time t) {
@@ -310,6 +325,7 @@ void Telescope::run(std::stop_token stop) {
         try {
             if (!motors_) openLink();
             poll();
+            remember(30);
             std::lock_guard lock(mutex_);
             if (lostSince_) note("it is back");
             lostSince_.reset();
@@ -353,10 +369,14 @@ void Telescope::connect() {
     std::lock_guard lock(mutex_);
     if (!known_ || std::hypot(wrapSigned(a.azimuth - angles_.azimuth, 360), a.altitude - angles_.altitude) > 1) {
         if (alignment_.places() > 0) note("the mount has moved or was switched off since the last connection, so the alignment starts over");
-        alignment_.startOver(a);
+        // The motors count from where they were switched on, also if this program was started again since.
+        const bool justOn = std::hypot(wrapSigned(a.azimuth, 360), a.altitude) < 0.1;
+        const bool sensible = a.altitude > -20 && a.altitude < 95; // else another program has set the counters
+        if (!justOn) note(sensible ? "the mount was in use before, so where it was switched on is taken as level and north" : "the motors' angles make no sense, so the tube is taken to be level and pointing north now");
+        alignment_.startOver(sensible ? Angles{} : a);
         alignStatus_.clear();
+        azimuth_ = justOn ? 0 : azimuth_ + wrapSigned(a.azimuth - azimuth_, 360);
         angles_ = a;
-        azimuth_ = 0;
         known_ = true;
     }
     take(a, options_.now());
@@ -395,6 +415,7 @@ void Telescope::disconnect() {
     worker_ = {};
     std::lock_guard io(io_);
     motors_.reset();
+    if (stopFirst) remember(0.1);
     std::lock_guard lock(mutex_);
     connected_ = stopping_ = false;
     stage_ = Stage::None;

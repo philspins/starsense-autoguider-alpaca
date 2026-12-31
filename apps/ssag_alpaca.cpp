@@ -59,6 +59,7 @@ struct Settings {
     int gain = 50;
     alpaca::Limits limits;
     std::optional<celestron::Site> site;
+    double turned = 0; // degrees of azimuth since the mount was switched on: how far the cables are wound up
 
     explicit Settings(fs::path f) : file(std::move(f)) {
         if (std::ifstream in(file); in) {
@@ -70,6 +71,7 @@ struct Settings {
             limits = {j.value("lowestAltitude", limits.lowest), j.value("highestAltitude", limits.highest)};
             if (j.contains("latitude") && j.contains("longitude")) site = {j["latitude"].get<double>(), j["longitude"].get<double>()};
             gain = j.value("gain", gain);
+            turned = j.value("turned", turned);
         }
         bool changed = false;
         for (auto* id : {&uniqueId, &focuserId, &telescopeId})
@@ -87,7 +89,7 @@ struct Settings {
         {
             std::ofstream out(part);
             nlohmann::json j{{"uniqueId", uniqueId}, {"focuserId", focuserId}, {"telescopeId", telescopeId}, {"gain", gain},
-                             {"lowestAltitude", limits.lowest}, {"highestAltitude", limits.highest}};
+                             {"lowestAltitude", limits.lowest}, {"highestAltitude", limits.highest}, {"turned", turned}};
             if (site) {
                 j["latitude"] = site->latitude;
                 j["longitude"] = site->longitude;
@@ -176,6 +178,12 @@ int main(int argc, char** argv) {
         nexstar.site = settings.site;
         nexstar.limits = settings.limits;
         nexstar.log = say;
+        nexstar.turned = settings.turned;
+        nexstar.onTurned = [&](double degrees) {
+            std::lock_guard lock(mutex);
+            settings.turned = degrees;
+            settings.save();
+        };
         if (simulateMount) {
             if (!nexstar.site) nexstar.site = {45, 0};
             const auto wires = std::make_shared<celestron::AuxPort>([&] { return pretend.open(); });

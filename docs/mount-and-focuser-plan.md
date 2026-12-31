@@ -42,8 +42,11 @@ From Celestron's manual for the focus motor: positions count from 0 at the inwar
 "Move To" always arrives moving outward: an inward move goes 500 steps too far and comes back. On an SE mount the
 motor may hit the base when the tube points straight up. By USB alone it needs a port that supplies 900 mA.
 
-To find out in 1.5 and 1.6: whether the motor makes that overshoot by itself or the programs ask for it, speed in steps per second, how closely it stops at the target, whether it answers
-while moving, and what the "finished" flag says after a stop.
+Measured in 1.6, on 31 December 2026, through our driver: moves of 100 and 1,000 steps, both ways, ended exactly on
+target and stayed there. The speed is about 355 steps per second, so the whole range takes about two minutes. After a stop
+the motor runs on by about 240 steps, and is still after 1.6 seconds. It answers while moving. It does not make the
+500-step overshoot by itself, so that is done by the programs: in N.I.N.A. it has to be set as backlash compensation.
+Left in 1.6: ConformU on the real motor, which uses the whole range.
 
 ## Part 2: mount
 | Step | Work | Needs the telescope |
@@ -128,7 +131,12 @@ The tracking command gives 0.1000 degrees per second when asked for 0.1, both wa
 Fast GoTos (5 degrees per second) are rough. They take about 2 degrees to brake and end 0.2 to 0.6 degree from the target.
 Two of five first ran 3.6 and 3.9 degrees too far and came back, and "finished" is reported while the mount is still running
 out. So the driver uses them for longer ways only, aims them 5 degrees short and does the rest slowly, and the
-simulated mount now behaves the same way. Left in 3.6: the driver itself on the real mount.
+simulated mount now behaves the same way.
+
+3.6 is done, on 31 December 2026: the driver moved the real mount over Alpaca, indoors. GoTos of 30 and 45 degrees took 15 and 17
+seconds, ended within 7 arcseconds by the motors' own count and never went more than 0.04 degree past the target. Tracking for a minute stayed
+within 1 arcsecond typically. A stop in the middle of a fast GoTo took 1.5 seconds and 2.6 degrees. None of
+this says how well it follows the sky: that needs stars.
 
 What must be decided or found out:
 - **Who solves the pictures for the one-button alignment.** The SSAG has its own sky recognition, which would need no

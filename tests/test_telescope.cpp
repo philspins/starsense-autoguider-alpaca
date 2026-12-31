@@ -147,6 +147,83 @@ TEST_CASE("the whole evening: one button, then GoTos and tracking are exact ever
 }
 }
 
+TEST_SUITE("telescope-restart") {
+
+TEST_CASE("the alignment outlives a disconnection, but not a mount that was switched off") {
+    Rig rig;
+    auto& t = *rig.telescope;
+    rig.align();
+    t.disconnect();
+    CHECK(rig.mount.speed() == 0);
+    t.connect();
+    CHECK(t.alignment().starts_with("aligned from 4"));
+    t.setTracking(true);
+    const auto goal = rig.towards(100, 45);
+    t.goToAndWait(goal);
+    CHECK(rig.off(goal) < kExact);
+    SUBCASE("while disconnected") {
+        t.disconnect();
+        rig.mount.switchOffAndOn();
+        t.connect();
+        CHECK(t.alignment() == "not aligned yet");
+    }
+    SUBCASE("while connected") {
+        rig.mount.switchOffAndOn();
+        CHECK(eventually([&] { return !t.connected(); }));
+        CHECK_THROWS_WITH_AS(t.position(), doctest::Contains("switched off and on"), DeviceError);
+        t.connect();
+        CHECK(t.alignment() == "not aligned yet");
+    }
+}
+
+TEST_CASE("when the program is started again, the mount still knows where it is and how far it has turned") {
+    double saved = 0;
+    int saves = 0;
+    const auto change = [&](Mount::Options& m, TelescopeOptions& t) {
+        m.altitudeZero = m.azimuthZero = m.tiltNorth = m.tiltEast = m.sideways = 0;
+        t.onTurned = [&](double d) { saved = d; ++saves; };
+    };
+    Rig rig(change);
+    const auto again = [&](double turned) {
+        auto o = Rig::prepare(change).second;
+        o.turned = turned;
+        o.open = [&] { return rig.cable.link(60ms, 3); };
+        o.now = [&] { return rig.mount.time(); };
+        rig.telescope.reset();
+        rig.telescope = std::make_unique<Telescope>(o);
+        rig.telescope->connect();
+    };
+    rig.telescope->connect();
+    rig.telescope->move(Axis::Azimuth, kFast);
+    CHECK(eventually([&] { return rig.telescope->turned() > 215; }));
+    rig.telescope->stop();
+    CHECK(rig.still());
+    rig.telescope->setTracking(true);
+    rig.telescope->goToAndWait(rig.towards(220, 40));
+    rig.telescope.reset();
+    CHECK(saved == doctest::Approx(rig.mount.azimuthTurned()).epsilon(0.001));
+    CHECK(saves < 15);
+    SUBCASE("in the middle of the evening") {
+        again(saved);
+        const auto d = rig.telescope->direction(), real = rig.mount.direction();
+        CHECK(d.azimuth == doctest::Approx(real.azimuth).epsilon(0.001));
+        CHECK(d.altitude == doctest::Approx(real.altitude).epsilon(0.001));
+        CHECK(rig.telescope->turned() == doctest::Approx(rig.mount.azimuthTurned()).epsilon(0.001)); // not -140
+        rig.telescope->setTracking(true);
+        rig.telescope->goToAndWait(rig.towards(300, 40));
+        CHECK(rig.mount.azimuthTurned() < 0); // back round, not on to 300
+    }
+    SUBCASE("on another evening") {
+        const double cables = rig.mount.azimuthTurned();
+        rig.mount.switchOffAndOn();
+        again(saved);
+        CHECK(rig.telescope->turned() == 0);
+        CHECK(std::abs(rig.telescope->direction().altitude) < 0.01);
+        CHECK(rig.mount.azimuthTurned() == cables); // nothing moved
+    }
+}
+}
+
 TEST_SUITE("telescope-pictures") {
 
 TEST_CASE("pictures that cannot be solved, or are solved wrongly, are passed over") {
@@ -242,33 +319,6 @@ TEST_CASE("a sync does not move the telescope") {
     t.sync(there);
     CHECK(rig.worstOff(there, 300ms) < 0.05);
     CHECK(errorOf([&] { t.sync(rig.towards(10, -20)); }) == kInvalidOperation); // below the horizon
-}
-
-TEST_CASE("the alignment outlives a disconnection, but not a mount that was switched off") {
-    Rig rig;
-    auto& t = *rig.telescope;
-    rig.align();
-    t.disconnect();
-    CHECK(rig.mount.speed() == 0);
-    t.connect();
-    CHECK(t.alignment().starts_with("aligned from 4"));
-    t.setTracking(true);
-    const auto goal = rig.towards(100, 45);
-    t.goToAndWait(goal);
-    CHECK(rig.off(goal) < kExact);
-    SUBCASE("while disconnected") {
-        t.disconnect();
-        rig.mount.switchOffAndOn();
-        t.connect();
-        CHECK(t.alignment() == "not aligned yet");
-    }
-    SUBCASE("while connected") {
-        rig.mount.switchOffAndOn();
-        CHECK(eventually([&] { return !t.connected(); }));
-        CHECK_THROWS_WITH_AS(t.position(), doctest::Contains("switched off and on"), DeviceError);
-        t.connect();
-        CHECK(t.alignment() == "not aligned yet");
-    }
 }
 
 TEST_CASE("after somebody knocks the tripod, one sync puts it right where it points") {

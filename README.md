@@ -43,30 +43,33 @@ On Windows it can start by itself at sign-in, without a window (run this again a
 
     powershell -ExecutionPolicy Bypass -File tools\autostart.ps1
 
-## Focus motor (not yet tried on a real one)
+## Focus motor
 The same program offers a "Celestron Focus Motor" focuser, for the Celestron focus motor on its own USB cable.
 Positions count from 0 at the inward end. CPWI shows the same count plus the motor's inward limit, which calibration sets
 (2,378 on the motor tested), so its numbers are higher by that much. The motor must have been calibrated once with the hand control, CPWI or Celestron's Focuser Utility; close
-those programs before connecting. So far it has passed its tests and ConformU with a simulated motor only.
+those programs before connecting. On a real motor small moves and stops work, and end exactly on target;
+ConformU has only been run with a simulated one. Moving inward and outward can leave a different focus because of play in the
+focuser: in N.I.N.A. choose the backlash method "Overshoot" with 500 steps inward and 0 outward, as Celestron's manual describes for its programs.
 To try it without the hardware:
 
     build/Release/ssag-alpaca --simulate-focuser --port 11122 --settings build/simulated.json
 
-## Mount (not yet tried on a real one)
+## Mount (tried indoors, not yet under the stars)
 It also offers a "NexStar SE Mount" telescope, for a NexStar 6SE or 8SE without a wedge. It aligns from
-plate-solved pictures and turns the motors itself, so nothing has to be done on the hand control. So far it has
-passed its tests and ConformU's conformance check with a simulated mount only.
+plate-solved pictures and turns the motors itself, so nothing has to be done on the hand control. It passes ConformU's
+conformance check with a simulated mount. On a real 6SE connecting, GoTo, tracking and stop work indoors; aligning
+from pictures has only been tried on the simulated one.
 
 **Cable.** Plug the focus motor into the mount's AUX port, or into the port the hand control normally uses, and its USB
 cable into the computer: one cable then serves both. On a 6SE with motor version 5.14 the motors answer that way
-without a hand control; moving them is still to be tried. The hand control's USB cable is the alternative. If both are there and you want that one, name its port with `--mount-port`. Close CPWI first.
+without a hand control. The hand control's USB cable is the alternative. If both are there and you want that one, name its port with `--mount-port`. Close CPWI first.
 
 The focus motor and the SSAG can share the USB hub of a ZWO ASI585MC Pro, with one cable to the computer: in a
 one-minute test 50 pictures and 2,328 motor readings arrived without a loss. The ZWO camera was not taking pictures then.
 
 **An evening with it**
 1. Once only: enter your location and the highest safe altitude on the mount's [setup page](http://127.0.0.1:11121/setup).
-2. Level the tripod and the tube, point the tube roughly north, switch the mount on and connect. Check that the cables hang free.
+2. Level the tripod and the tube, point the tube roughly north, then switch the mount on and connect. Check that the cables hang free.
 3. In N.I.N.A., go to a target and centre it by plate solving, in about four parts of the sky. A button on the
    setup page will do this by itself; for now it exists for the simulated mount only, because it still needs
    something to solve the pictures.
@@ -76,7 +79,7 @@ It offers position, tracking, GoTo, sync, stop and arrow-button moves of up to 1
 
 - GoTos and moves stay between altitudes of 5° and 60°, and tracking is switched off when it leads beyond them.
   Set the highest altitude at which neither the camera nor the focus motor touches the mount.
-- It turns at most 270° to either side of where it was first connected, to protect the cables, and unwinds
+- It turns at most 270° to either side of where it was switched on, to protect the cables, and unwinds
   them by itself on the way to a target. Turning the mount by hand is not counted.
 - Disconnecting stops the mount, tracking included. If the USB cable comes loose, the motors keep their last speed
   until it is back. After a minute it gives up: then switch the mount off.

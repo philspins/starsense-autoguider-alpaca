@@ -225,10 +225,10 @@ DeviceApi telescopeApi(Telescope& mount, std::string uniqueId, std::function<voi
                 if (mount.canAlign()) s += "<p>The mount turns to about four parts of the sky and takes a picture in each. Make sure that nothing is in its way.</p>" + button("align", "Start the alignment");
                 else s += "<p>To align: in N.I.N.A., go to a target and centre it by plate solving. Do this in about four different parts of the sky.</p>";
                 s += "<p>Every sync from N.I.N.A. or another program, as when it centres a target, also adds to the alignment.</p>";
-                s += "<p>Has the mount been moved? Level the tube, point it roughly north, then:</p>" + button("startover", "Forget the alignment");
+                s += "<p>Has the mount been moved, or was the tube not level when it was switched on? Level it, point it roughly north, then:</p>" + button("startover", "Forget the alignment");
             }
         } else {
-            s += "<p>Level the tripod and the tube, and point the tube roughly north. The hand control is not needed. Then connect here or in your program.</p>" + button("connect", "Connect");
+            s += "<p>Level the tripod and the tube, point the tube roughly north, and only then switch the mount on. The hand control is not needed. Then connect here or in your program.</p>" + button("connect", "Connect");
         }
         if (const auto n = mount.notice(); !n.empty()) s += "<p>Last problem: " + n + ".</p>";
         const auto l = mount.limits();

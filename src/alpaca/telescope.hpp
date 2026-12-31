@@ -44,6 +44,8 @@ struct TelescopeOptions {
     std::chrono::milliseconds stopWait{5'000};   // for a stop to be confirmed before the next move, or when disconnecting
     std::chrono::milliseconds settle{2'000};     // before a picture is taken for the alignment
     double cable = 270;                          // degrees that the cables may be wound up, either way
+    double turned = 0;                           // how far the cables were wound up when the program last ran
+    std::function<void(double)> onTurned;        // to be remembered for the next time
     std::function<void(const std::string&)> log; // rare events only; called from several threads
 };
 
@@ -61,8 +63,8 @@ public:
     Telescope(const Telescope&) = delete;
     Telescope& operator=(const Telescope&) = delete;
 
-    // Blocks until connected, or throws. Stops the motors; moves nothing. The first time, and after the mount was
-    // switched off, the tube is taken to be level and pointing roughly north.
+    // Blocks until connected, or throws. Stops the motors; moves nothing. Without an alignment, the tube is taken to
+    // have been level and pointing roughly north when the mount was switched on.
     void connect();
     void disconnect();       // stops everything, tracking too. The alignment is kept.
     void beginConnect();
@@ -122,6 +124,7 @@ private:
     void take(celestron::Angles, Time);       // new readings
     double cablePlan(double azimuth) const;   // where to turn to, all turns counted, without winding up the cables
     void hurry();
+    void remember(double change);             // no lock held but io: reports turned() if it changed by more than this
 
     void run(std::stop_token);
     void openLink();                          // io lock held, as for the next group
@@ -142,6 +145,7 @@ private:
     std::mutex io_;                           // one conversation at a time. Taken before mutex_.
     std::unique_ptr<celestron::Motors> motors_; // null while the mount is lost
     std::optional<Time> steered_;             // when follow() last ran
+    double remembered_;
     int parts_ = 0, settling_ = 0, waiting_ = 0; // of the current GoTo
 
     mutable std::mutex mutex_;                // everything below
@@ -155,7 +159,7 @@ private:
     bool known_ = false;                      // the motors' zero has not changed since the alignment began
     celestron::Angles angles_;
     Time read_{};                             // when the angles were read
-    double azimuth_ = 0;                      // the same, all turns counted, from 0 at the beginning
+    double azimuth_;                          // the same, all turns counted, from 0 when the mount was switched on
     celestron::Equatorial position_;
     celestron::Horizontal direction_;
     bool tracking_ = false;                   // what it should do when it is not being moved
