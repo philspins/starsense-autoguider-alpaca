@@ -52,10 +52,17 @@ while moving, and what the "finished" flag says after a stop.
 
 Status on 30 December 2026: 2.2 is done (`src/sim/mount.*`), with the hand control's commands
 (`src/celestron/hand_control.*`). The program for 2.1, `celestron-probe`, is ready; it reads the mount and the
-focus motor, and moves nothing. The simulator guesses what Celestron's document leaves open: the arrow-button
-speeds, that a refused GoTo is answered like an accepted one, and how a move upsets the tracking.
+focus motor, and moves nothing. The simulator guesses what Celestron's document leaves open: that a refused GoTo
+is answered like an accepted one, and how a move upsets the tracking. The arrow-button speeds are from the manual.
 
-For the driver (2.3), from Celestron's document:
+2.3 is done (`src/alpaca/telescope.*`), and ConformU's conformance check passes on the simulated mount. Its
+protocol check stops at IsPulseGuiding: it expects a value where ASCOM's rules, and the conformance check, want
+"not implemented" from a mount without guide pulses. With a value there, it passes. Left in 2.4: N.I.N.A. and Polaris.
+
+To find out in 2.5: whether tracking resumes by itself after a stop, whether "GoTo in progress" is true at once and
+until the end, how close GoTos end (0.5° counts as arrived), how fast it stops, and which way round GoTos turn.
+
+For the driver, from Celestron's document:
 - Answers can take 3.5 s, so programs must be served from remembered values, as with the focus motor.
 - Cancelling a GoTo does not stop a slow move, so a stop must do both.
 - With alt-azimuth tracking on, slow moves upset the tracking. Switch it off, move, and switch it on again.

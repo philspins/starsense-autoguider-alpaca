@@ -2,7 +2,7 @@
 // The commands follow INDI's Celestron SCT focuser driver (Copyright 2019 Jasem Mutlaq and Chris Rowland,
 // LGPL 2.1 or later).
 #pragma once
-#include "alpaca/error.hpp"
+#include "alpaca/connector.hpp"
 #include "celestron/packet.hpp"
 
 #include <chrono>
@@ -69,7 +69,6 @@ private:
     void loseLink(const std::string& why);
     void fail(const std::string& why);        // state lock held
     void note(const std::string&) const;
-    void joinBackground();
 
     const FocuserOptions options_;
     std::mutex control_; // serialises connect and disconnect
@@ -78,8 +77,8 @@ private:
 
     mutable std::mutex mutex_; // everything below
     std::condition_variable_any wake_, changed_;
-    bool connected_ = false, connecting_ = false, hurry_ = false;
-    std::string connectError_, lostWhy_, firmware_;
+    bool connected_ = false, hurry_ = false;
+    std::string lostWhy_, firmware_;
     std::optional<Clock::time_point> lostSince_;
     int low_ = 0, high_ = 0, raw_ = 0; // as the motor counts
     bool moving_ = false, stopping_ = false;
@@ -87,8 +86,8 @@ private:
     Clock::time_point lastChange_{};
     std::string moveError_;
 
-    std::jthread background_; // beginConnect and beginDisconnect
-    std::jthread worker_;     // last, so it stops first
+    Connector connector_;
+    std::jthread worker_; // last, so it stops first
 };
 
 } // namespace alpaca

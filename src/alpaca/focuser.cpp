@@ -33,7 +33,7 @@ std::unique_ptr<celestron::ByteStream> openFocuserPort(const std::string& port) 
 Focuser::Focuser(FocuserOptions o) : options_(std::move(o)) {}
 
 Focuser::~Focuser() {
-    joinBackground();
+    connector_.wait();
     disconnect();
 }
 
@@ -211,57 +211,12 @@ void Focuser::disconnect() {
     lostSince_.reset();
 }
 
-void Focuser::joinBackground() {
-    if (background_.joinable()) background_.join();
-}
-
-void Focuser::beginConnect() {
-    {
-        std::lock_guard lock(mutex_);
-        if (connecting_) return;
-        connectError_.clear();
-        if (connected_) return;
-        connecting_ = true;
-    }
-    joinBackground();
-    background_ = std::jthread([this] {
-        std::string error;
-        try {
-            connect();
-        } catch (const std::exception& e) {
-            error = e.what();
-        }
-        std::lock_guard lock(mutex_);
-        connectError_ = error;
-        connecting_ = false;
-    });
-}
-
-void Focuser::beginDisconnect() {
-    {
-        std::lock_guard lock(mutex_);
-        if (connecting_) throw DeviceError(kInvalidOperation, "still connecting or disconnecting");
-        connectError_.clear();
-        if (!connected_) return;
-        connecting_ = true;
-    }
-    joinBackground();
-    background_ = std::jthread([this] {
-        disconnect();
-        std::lock_guard lock(mutex_);
-        connecting_ = false;
-    });
-}
-
+void Focuser::beginConnect() { connector_.connect(connected(), [this] { connect(); }); }
+void Focuser::beginDisconnect() { connector_.disconnect(connected(), [this] { disconnect(); }); }
+bool Focuser::connecting() const { return connector_.connecting(); }
 bool Focuser::connected() const {
     std::lock_guard lock(mutex_);
     return connected_;
-}
-
-bool Focuser::connecting() const {
-    std::lock_guard lock(mutex_);
-    if (!connectError_.empty()) throw DeviceError(kDriverError, connectError_);
-    return connecting_;
 }
 
 // ---- Use ----

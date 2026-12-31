@@ -1,5 +1,6 @@
 // Reads what the mount's hand control and the focus motor report about themselves. Moves and changes nothing.
 #include "alpaca/focuser.hpp"
+#include "alpaca/telescope.hpp"
 #include "celestron/hand_control.hpp"
 #include "sim/focus_motor.hpp"
 #include "sim/mount.hpp"
@@ -11,9 +12,6 @@
 using namespace celestron;
 
 namespace {
-
-// The usual hand control's USB chip. Other USB serial cables use it too, so this is only used if there is exactly one.
-constexpr std::uint16_t kHandVendor = 0x067B, kHandProduct = 0x23A3;
 
 std::string text(Version v) {
     char s[32];
@@ -99,14 +97,7 @@ int main(int argc, char** argv) {
     sim::Mount mount({});
     sim::FocusMotor motor(1'000, 41'000, 21'000, 4'000);
     section(simulate ? "Mount (simulated)" : "Mount", [&] {
-        if (simulate) return readMount(mount.open());
-        if (mountPort.empty()) {
-            const auto ports = findUsbSerial(kHandVendor, kHandProduct);
-            if (ports.empty()) throw LinkError("no hand control was found: connect its USB cable, or give its port with --mount-port");
-            if (ports.size() > 1) throw LinkError("more than one possible hand control was found: choose one with --mount-port");
-            mountPort = ports.front();
-        }
-        readMount(openSerial(mountPort, 9600));
+        readMount(simulate ? mount.open() : alpaca::openMountPort(mountPort));
     });
     section(simulate ? "Focus motor (simulated)" : "Focus motor", [&] {
         alpaca::FocuserOptions o;

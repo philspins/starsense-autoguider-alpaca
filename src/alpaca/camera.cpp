@@ -41,7 +41,7 @@ Camera::Camera(CameraOptions o) : options_(std::move(o)), client_(options_.ssag)
     startingGain_(std::clamp(options_.gain, ssag::kMinGain, ssag::kMaxGain)), gain_(startingGain_) {}
 
 Camera::~Camera() {
-    joinLink();
+    connector_.wait();
     stopExposure();
 }
 
@@ -81,57 +81,12 @@ void Camera::disconnect() {
     image_.reset();
 }
 
-void Camera::joinLink() {
-    if (link_.joinable()) link_.join();
-}
-
-void Camera::beginConnect() {
-    {
-        std::lock_guard lock(mutex_);
-        if (connecting_) return;
-        connectError_.clear();
-        if (connected_) return;
-        connecting_ = true;
-    }
-    joinLink();
-    link_ = std::jthread([this] {
-        std::string error;
-        try {
-            connect();
-        } catch (const std::exception& e) {
-            error = e.what();
-        }
-        std::lock_guard lock(mutex_);
-        connectError_ = error;
-        connecting_ = false;
-    });
-}
-
-void Camera::beginDisconnect() {
-    {
-        std::lock_guard lock(mutex_);
-        if (connecting_) throw DeviceError(kInvalidOperation, "still connecting or disconnecting");
-        connectError_.clear();
-        if (!connected_) return;
-        connecting_ = true;
-    }
-    joinLink();
-    link_ = std::jthread([this] {
-        disconnect();
-        std::lock_guard lock(mutex_);
-        connecting_ = false;
-    });
-}
-
+void Camera::beginConnect() { connector_.connect(connected(), [this] { connect(); }); }
+void Camera::beginDisconnect() { connector_.disconnect(connected(), [this] { disconnect(); }); }
+bool Camera::connecting() const { return connector_.connecting(); }
 bool Camera::connected() const {
     std::lock_guard lock(mutex_);
     return connected_;
-}
-
-bool Camera::connecting() const {
-    std::lock_guard lock(mutex_);
-    if (!connectError_.empty()) throw DeviceError(kDriverError, connectError_);
-    return connecting_;
 }
 
 // ---- Exposures ----

@@ -81,8 +81,9 @@ struct Server::Impl {
     Reply device(const DeviceApi& d, const std::string& method, const std::string& name, const Parameters& p, const std::string& accept) {
         const bool image = d.image && method == "GET" && (name == "imagearray" || name == "imagearrayvariant");
         const auto get = d.gets.find(name);
+        const auto query = d.queries.find(name);
         const auto put = d.puts.find(name);
-        if (!image && (method == "GET" ? get == d.gets.end() : put == d.puts.end()))
+        if (!image && (method == "GET" ? get == d.gets.end() && query == d.queries.end() : put == d.puts.end()))
             throw BadRequest("the " + d.type + " has no " + method + " method called " + name);
         p.id("ClientID"); // unused, but must be valid
         const auto client = p.id("ClientTransactionID");
@@ -94,7 +95,7 @@ struct Server::Impl {
                 return binary ? Reply{200, "application/imagebytes", toImageBytes(*im, client, server)}
                               : Reply{200, "application/json; charset=utf-8", toImageJson(*im, client, server)};
             }
-            return jsonReply(method == "GET" ? get->second() : put->second(p), client, server);
+            return jsonReply(method != "GET" ? put->second(p) : get != d.gets.end() ? get->second() : query->second(p), client, server);
         } catch (const DeviceError& e) {
             if (binary) return {200, "application/imagebytes", errorImageBytes(e.number, e.what(), client, server)};
             return jsonReply(nullptr, client, server, e.number, e.what());
@@ -168,8 +169,11 @@ void Server::start() {
         auto reply = handle(r->method, r->uri, r->body, accept == r->headers.end() ? "" : accept->second);
         if (impl_->options.log) {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
-            impl_->options.log(r->method + " " + r->uri + (r->body.empty() ? "" : "  " + r->body.substr(0, 200)) + "  -> " + std::to_string(reply.status) + " " +
-                               (reply.type.starts_with("application/json") || reply.status != 200 ? reply.body.substr(0, 200) : std::to_string(reply.body.size()) + " bytes") +
+            // Where the telescope stands is nobody else's business, and logs get shared. Its direction gives it away as well.
+            bool secret = false;
+            for (const char* s : {"/telescope/0/site", "/siderealtime", "/telescope/0/devicestate", "/azimuth", "/altitude"}) secret = secret || r->uri.find(s) != std::string::npos;
+            impl_->options.log(r->method + " " + r->uri + (r->body.empty() || secret ? "" : "  " + r->body.substr(0, 200)) + "  -> " + std::to_string(reply.status) + " " +
+                               (secret ? "(hidden)" : reply.type.starts_with("application/json") || reply.status != 200 ? reply.body.substr(0, 200) : std::to_string(reply.body.size()) + " bytes") +
                                "  (" + std::to_string(ms) + " ms)");
         }
         ix::WebSocketHttpHeaders headers;

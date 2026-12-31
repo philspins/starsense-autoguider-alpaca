@@ -1,6 +1,6 @@
 // The SSAG as an ASCOM camera (ICameraV4). Knows nothing about HTTP.
 #pragma once
-#include "alpaca/error.hpp"
+#include "alpaca/connector.hpp"
 #include "alpaca/image.hpp"
 #include "ssag/client.hpp"
 
@@ -73,7 +73,6 @@ private:
     void requireConnected() const; // lock held
     void run(std::stop_token stop, ssag::CaptureRequest request, Area area);
     void stopExposure();
-    void joinLink();
 
     const CameraOptions options_;
     ssag::Client client_;
@@ -81,8 +80,8 @@ private:
     std::mutex control_; // serialises connect, disconnect, start and abort
     mutable std::mutex mutex_;
     std::condition_variable_any wake_;
-    bool connected_ = false, connecting_ = false;
-    std::string connectError_, exposureError_;
+    bool connected_ = false;
+    std::string exposureError_;
     bool exposing_ = false;
     Clock::time_point exposureStart_{};
     double exposureSeconds_ = 0;
@@ -92,7 +91,7 @@ private:
     int startingGain_, gain_, readoutMode_ = 0;
     Area area_;
 
-    std::jthread link_;     // beginConnect and beginDisconnect
+    Connector connector_;
     std::jthread exposure_; // last, so it stops first
 };
 

@@ -1,6 +1,6 @@
 // A simulated NexStar 6SE with its hand control, at the level of the bytes on the USB cable.
 // What Celestron's document leaves open is a guess, on the cautious side, until it is measured:
-// arrow-button speeds, how a move upsets tracking, and that a refused GoTo is answered like an accepted one.
+// how a move upsets tracking, and that a refused GoTo is answered like an accepted one.
 #pragma once
 #include "celestron/hand_control.hpp"
 
@@ -20,7 +20,7 @@ public:
         double timeScale = 1;          // everything happens this many times faster
         Horizontal direction{180, 40}; // where the tube points
         Equatorial pointingError;      // hours and degrees: what the hand control believes, minus the truth
-        double goToSpeed = 4;          // degrees per second
+        double goToSpeed = 5;          // degrees per second
         double lowest = -5, highest = 85; // GoTos outside this altitude are ignored
         Horizontal drift;              // error of the tracking, in degrees per second
         Version motors{5, 14};
@@ -40,6 +40,7 @@ public:
 
     std::unique_ptr<ByteStream> open(); // throws LinkError while unplugged
     void set(const Faults&);
+    void forgetAlignment(); // as after switching it off and on
 
     // The truth, whatever the hand control says.
     Horizontal direction() const;
@@ -59,6 +60,7 @@ private:
     Equatorial believed() const;
 
     const Options options_;
+    bool aligned_;
     mutable std::mutex mutex_;
     mutable std::chrono::steady_clock::time_point last_ = std::chrono::steady_clock::now();
     mutable double elapsed_ = 0; // simulated seconds

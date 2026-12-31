@@ -19,6 +19,7 @@ namespace alpaca {
 
 class Camera;
 class Focuser;
+class Telescope;
 
 // The request itself is wrong. Alpaca wants plain text and status 400, not an ASCOM error.
 struct BadRequest : std::runtime_error { using std::runtime_error::runtime_error; };
@@ -90,6 +91,7 @@ struct DeviceApi {
     std::string uniqueId; // must stay the same between runs
     std::map<std::string, Get> gets;
     std::map<std::string, Put> puts;
+    std::map<std::string, Put> queries; // GET methods with parameters of their own
     std::function<std::shared_ptr<const Image>()> image;     // cameras only
     std::function<bool()> connected;
     // The body of its setup page. The form's content is null when the page is only being opened.
@@ -99,6 +101,8 @@ struct DeviceApi {
 // saveGain is called when the setup page changes the starting gain.
 DeviceApi cameraApi(Camera&, std::string uniqueId, std::function<void(int)> saveGain = {});
 DeviceApi focuserApi(Focuser&, std::string uniqueId);
+// saveLimits is called with the lowest and highest altitude when the setup page changes them.
+DeviceApi telescopeApi(Telescope&, std::string uniqueId, std::function<void(double, double)> saveLimits = {});
 
 // The methods every ASCOM device has, except devicestate. Works for any device class with these functions.
 template <class Device>
@@ -109,7 +113,7 @@ void addCommonMethods(DeviceApi& api, Device& device, const std::string& descrip
     api.gets["description"] = [description] { return json(description); };
     api.gets["driverinfo"] = [info] { return json(info); };
     api.gets["driverversion"] = [version] { return json(version); };
-    api.gets["interfaceversion"] = [] { return json(4); }; // ICameraV4, IFocuserV4
+    api.gets["interfaceversion"] = [] { return json(4); }; // ICameraV4, IFocuserV4, ITelescopeV4
     api.gets["supportedactions"] = [] { return json::array(); };
     api.gets["connected"] = [&device] { return json(device.connected()); };
     api.gets["connecting"] = [&device] { return json(device.connecting()); };

@@ -12,7 +12,7 @@ namespace {
 using Steady = std::chrono::steady_clock;
 
 constexpr double kSidereal = 15.041 / 3600; // degrees per second
-constexpr double kSpeeds[10] = {0, 2 * kSidereal, 4 * kSidereal, 8 * kSidereal, 16 * kSidereal, 32 * kSidereal, 0.3, 1, 2, 4};
+constexpr double kSpeeds[10] = {0, 0.5 * kSidereal, kSidereal, 4 * kSidereal, 8 * kSidereal, 16 * kSidereal, 64 * kSidereal, 1, 3, 5}; // from the manual
 
 std::size_t lengthOf(std::uint8_t c) {
     switch (c) {
@@ -117,7 +117,7 @@ private:
 };
 
 Mount::Mount(Options o)
-    : options_(o), azimuth_(o.direction.azimuth), altitude_(o.direction.altitude), startAzimuth_(o.direction.azimuth), offset_(o.pointingError),
+    : options_(o), aligned_(o.aligned), azimuth_(o.direction.azimuth), altitude_(o.direction.altitude), startAzimuth_(o.direction.azimuth), offset_(o.pointingError),
       tracking_(o.aligned ? Tracking::AltAz : Tracking::Off) {}
 
 std::unique_ptr<ByteStream> Mount::open() {
@@ -126,6 +126,12 @@ std::unique_ptr<ByteStream> Mount::open() {
     return std::make_unique<Stream>(*this);
 }
 
+void Mount::forgetAlignment() {
+    std::lock_guard lock(mutex_);
+    step();
+    aligned_ = goingTo_ = false;
+    tracking_ = Tracking::Off;
+}
 void Mount::set(const Faults& f) {
     std::lock_guard lock(mutex_);
     step();
@@ -211,15 +217,15 @@ Bytes Mount::answer(const Bytes& c) {
     case 'K': return {c[1], '#'};
     case 'V': return {5, 31, '#'};
     case 'm': return {12, '#'};
-    case 'J': return {static_cast<std::uint8_t>(options_.aligned), '#'};
+    case 'J': return {static_cast<std::uint8_t>(aligned_), '#'};
     case 'L': return {static_cast<std::uint8_t>(goingTo_ ? '1' : '0'), '#'};
     case 't': return {static_cast<std::uint8_t>(tracking_), '#'};
     case 'E': case 'e': {
-        const auto e = options_.aligned ? believed() : Equatorial{azimuth_ / 15, altitude_}; // meaningless if not aligned
+        const auto e = aligned_ ? believed() : Equatorial{azimuth_ / 15, altitude_}; // meaningless if not aligned
         return angles(e.ra * 15, e.dec, c[0] == 'e');
     }
     case 'Z': case 'z':
-        return options_.aligned ? angles(azimuth_, altitude_, c[0] == 'z')
+        return aligned_ ? angles(azimuth_, altitude_, c[0] == 'z')
                                 : angles(azimuth_ - startAzimuth_, altitude_ - options_.direction.altitude, c[0] == 'z');
     case 'w': {
         auto b = degreesMinutesSeconds(options_.site.latitude);
@@ -249,7 +255,7 @@ Bytes Mount::answer(const Bytes& c) {
         const auto [ra, dec] = parse(c);
         const Equatorial wanted{ra / 15, dec};
         const auto to = toHorizontal({wrap(wanted.ra - offset_.ra, 24), wanted.dec - offset_.dec}, sidereal(), options_.site.latitude);
-        if (!options_.aligned || to.altitude < options_.lowest || to.altitude > options_.highest) return ok;
+        if (!aligned_ || to.altitude < options_.lowest || to.altitude > options_.highest) return ok;
         goal_ = wanted;
         goingTo_ = true;
         upset_ = false;
@@ -257,7 +263,7 @@ Bytes Mount::answer(const Bytes& c) {
         return ok;
     }
     case 'S': case 's': {
-        if (!options_.aligned) return ok;
+        if (!aligned_) return ok;
         const auto [ra, dec] = parse(c);
         const auto e = toEquatorial(actual(), sidereal(), options_.site.latitude);
         offset_ = {wrapSigned(ra / 15 - e.ra, 24), dec - e.dec};

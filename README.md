@@ -51,8 +51,28 @@ To try it without the hardware:
 
     build/Release/ssag-alpaca --simulate-focuser --port 11122 --settings build/simulated.json
 
+## Mount (not yet tried on a real one)
+It also offers a "NexStar SE Mount" telescope, for a NexStar 6SE or 8SE without a wedge, over the hand control's
+USB cable. So far it has passed its tests and ConformU's conformance check with a simulated mount only.
+
+Align the mount on its hand control and close CPWI, then connect. It offers position, tracking, GoTo, sync, stop
+and arrow-button moves of up to 1° per second. Protections, some of which are on the setup page:
+
+- GoTos and moves stay between altitudes of 5° and 60°, and tracking is switched off when it leads beyond them.
+  Set the highest altitude that your camera allows without touching the mount.
+- After a full turn in one direction since connecting, turning further that way is refused, to protect the cables.
+  Only this program's own count is known: check the cables before connecting.
+- GoTos started on the hand control are not limited.
+
+It cannot park, find home or guide, so the arrow buttons in N.I.N.A. Polaris, which use guide pulses, do nothing.
+Time and place are set on the hand control only. Polaris gives up on a GoTo after 60 seconds.
+
+To try it without the hardware (add `--simulate-site LAT,LON` to put it at your own location):
+
+    build/Release/ssag-alpaca --simulate-mount --simulate-focuser --port 11122 --settings build/simulated.json
+
 `celestron-probe` reads what the focus motor and the mount's hand control report, without moving anything
-(`--simulate` to try it without them). The next steps, and the mount, are in [docs/mount-and-focuser-plan.md](docs/mount-and-focuser-plan.md).
+(`--simulate` to try it without them). The next steps are in [docs/mount-and-focuser-plan.md](docs/mount-and-focuser-plan.md).
 
 ## Take frames without Alpaca
 With the SSAG connected as above:

@@ -1,13 +1,16 @@
-// The bridge: makes the SSAG available as an Alpaca camera, and the Celestron focus motor as an Alpaca focuser.
+// The bridge: offers the SSAG as an Alpaca camera, the Celestron focus motor as a focuser and a NexStar SE as a telescope.
 #include "alpaca/camera.hpp"
 #include "alpaca/discovery.hpp"
 #include "alpaca/focuser.hpp"
 #include "alpaca/server.hpp"
+#include "alpaca/telescope.hpp"
 #include "sim/focus_motor.hpp"
+#include "sim/mount.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -36,6 +39,9 @@ const char* const kUsage =
     "  --ssag-port N   default 80 (the simulator uses 8054)\n"
     "  --focuser-port P  the focus motor's port, such as COM6 (default: found by itself)\n"
     "  --simulate-focuser  offer a simulated focus motor instead of the real one\n"
+    "  --mount-port P  the hand control's port (default: found by itself)\n"
+    "  --simulate-mount  offer a simulated, aligned NexStar 6SE instead of the real one\n"
+    "  --simulate-site LAT,LON  where the simulated mount stands (default 45,0)\n"
     "  --settings F    settings file (default: in your user settings folder)\n";
 
 fs::path defaultSettingsFile() {
@@ -50,8 +56,9 @@ fs::path defaultSettingsFile() {
 
 struct Settings {
     fs::path file;
-    std::string uniqueId, focuserId; // programs use these to recognise the devices again
+    std::string uniqueId, focuserId, telescopeId; // programs use these to recognise the devices again
     int gain = 50;
+    alpaca::Limits limits;
 
     explicit Settings(fs::path f) : file(std::move(f)) {
         if (std::ifstream in(file); in) {
@@ -59,10 +66,12 @@ struct Settings {
             if (!j.is_object()) throw std::runtime_error("the settings file is damaged: " + file.string());
             uniqueId = j.value("uniqueId", "");
             focuserId = j.value("focuserId", "");
+            telescopeId = j.value("telescopeId", "");
+            limits = {j.value("lowestAltitude", limits.lowest), j.value("highestAltitude", limits.highest)};
             gain = j.value("gain", gain);
         }
         bool changed = false;
-        for (auto* id : {&uniqueId, &focuserId})
+        for (auto* id : {&uniqueId, &focuserId, &telescopeId})
             if (id->empty()) { // first run
                 std::random_device r;
                 for (int i = 0; i < 32; ++i) *id += "0123456789abcdef"[r() & 15];
@@ -76,7 +85,8 @@ struct Settings {
         part += ".new";
         {
             std::ofstream out(part);
-            out << nlohmann::json{{"uniqueId", uniqueId}, {"focuserId", focuserId}, {"gain", gain}}.dump(2) << "\n";
+            out << nlohmann::json{{"uniqueId", uniqueId}, {"focuserId", focuserId}, {"telescopeId", telescopeId}, {"gain", gain},
+                                  {"lowestAltitude", limits.lowest}, {"highestAltitude", limits.highest}}.dump(2) << "\n";
             if (!out) throw std::runtime_error("cannot save settings to " + file.string());
         }
         fs::rename(part, file);
@@ -88,8 +98,9 @@ struct Settings {
 int main(int argc, char** argv) {
     alpaca::CameraOptions camera;
     alpaca::ServerOptions server;
-    std::string focuserPort;
-    bool simulateFocuser = false;
+    std::string focuserPort, mountPort;
+    bool simulateFocuser = false, simulateMount = false;
+    celestron::sim::Mount::Options simulatedMount;
     fs::path settingsFile = defaultSettingsFile();
     bool lan = false, log = false;
     try {
@@ -111,6 +122,13 @@ int main(int argc, char** argv) {
             else if (a == "--ssag-port") camera.ssag.port = std::stoi(value());
             else if (a == "--focuser-port") focuserPort = value();
             else if (a == "--simulate-focuser") simulateFocuser = true;
+            else if (a == "--mount-port") mountPort = value();
+            else if (a == "--simulate-mount") simulateMount = true;
+            else if (a == "--simulate-site") {
+                const std::string s = value();
+                auto& site = simulatedMount.site;
+                if (std::sscanf(s.c_str(), "%lf,%lf", &site.latitude, &site.longitude) != 2 || std::abs(site.latitude) > 90 || std::abs(site.longitude) > 180) throw std::invalid_argument(a);
+            }
             else if (a == "--settings") settingsFile = value();
             else throw std::invalid_argument(a);
         }
@@ -152,9 +170,21 @@ int main(int argc, char** argv) {
         motor.log = say;
         motor.open = [&] { return simulateFocuser ? simulated.open() : alpaca::openFocuserPort(focuserPort); };
         alpaca::Focuser focuser(motor);
-        alpaca::Server web({alpaca::cameraApi(device, settings.uniqueId, saveGain), alpaca::focuserApi(focuser, settings.focuserId)}, server);
+        celestron::sim::Mount pretend(simulatedMount);
+        alpaca::TelescopeOptions nexstar;
+        nexstar.limits = settings.limits;
+        nexstar.log = say;
+        nexstar.open = [&] { return simulateMount ? pretend.open() : alpaca::openMountPort(mountPort); };
+        alpaca::Telescope telescope(nexstar);
+        const auto saveLimits = [&](double lowest, double highest) {
+            std::lock_guard lock(mutex);
+            settings.limits = {lowest, highest};
+            settings.save();
+        };
+        alpaca::Server web({alpaca::cameraApi(device, settings.uniqueId, saveGain), alpaca::focuserApi(focuser, settings.focuserId),
+                            alpaca::telescopeApi(telescope, settings.telescopeId, saveLimits)}, server);
         web.start();
-        std::cout << "StarSense Autoguider camera and " << (simulateFocuser ? "simulated " : "") << "focus motor ready on port " << web.port() << (lan ? ", open to your network" : ", this computer only")
+        std::cout << "StarSense Autoguider camera, " << (simulateFocuser ? "simulated " : "") << "focus motor and " << (simulateMount ? "simulated " : "") << "mount ready on port " << web.port() << (lan ? ", open to your network" : ", this computer only")
                   << ".\nSetup page: http://127.0.0.1:" << web.port() << "/setup\n";
         std::optional<alpaca::Discovery> discovery;
         try {
@@ -165,6 +195,7 @@ int main(int argc, char** argv) {
         std::cout << "Press Ctrl+C to stop." << std::endl;
         while (!stopping) std::this_thread::sleep_for(std::chrono::milliseconds(100));
         std::cout << "Stopping, and putting the autoguider's settings back." << std::endl;
+        telescope.disconnect();
         focuser.disconnect();
         device.disconnect();
     } catch (const std::exception& e) {
